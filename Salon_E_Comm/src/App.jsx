@@ -8,6 +8,7 @@ import ProductsPage from './pages/product/ProductsPage';
 import CheckoutPage from './pages/product/CheckoutPage';
 import CartPage from './pages/product/CartPage';
 import MyOrdersPage from './pages/product/MyOrdersPage';
+import OrderSuccessPage from './pages/product/OrderSuccessPage';
 import RewardPage from './pages/product/RewardPage';
 import ProfilePage from './pages/user/ProfilePage';
 import NotificationsPage from './pages/user/NotificationsPage';
@@ -60,7 +61,7 @@ const App = () => {
                     <Route
                       path="/checkout"
                       element={
-                        <ProtectedRoute roles={['SALON_OWNER', 'AGENT', 'ADMIN']}>
+                        <ProtectedRoute roles={['SALON_OWNER']}>
                           <CheckoutPage />
                         </ProtectedRoute>
                       }
@@ -70,6 +71,14 @@ const App = () => {
                       element={
                         <ProtectedRoute roles={['SALON_OWNER', 'AGENT', 'ADMIN']}>
                           <MyOrdersPage />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/order-success/:id"
+                      element={
+                        <ProtectedRoute roles={['SALON_OWNER']}>
+                          <OrderSuccessPage />
                         </ProtectedRoute>
                       }
                     />

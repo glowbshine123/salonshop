@@ -286,6 +286,17 @@ export const getMyOrders = async (userId, filters = {}) => {
     };
 };
 
+export const getMyOrderById = async (userId, orderId) => {
+    const order = await Order.findOne({ _id: orderId, customerId: userId })
+        .populate('agentId', 'firstName lastName email');
+    if (!order) {
+        const error = new Error('Order not found');
+        error.statusCode = 404;
+        throw error;
+    }
+    return order;
+};
+
 export const getAssignedOrders = async (agentId, filters = {}) => {
     const page = parseInt(filters.page, 10) || 1;
     const limit = parseInt(filters.limit, 10) || 20;

@@ -19,6 +19,15 @@ export const getMyOrders = async (req, res) => {
     }
 };
 
+export const getMyOrderById = async (req, res) => {
+    try {
+        const order = await orderService.getMyOrderById(req.user.id, req.params.id);
+        res.json(order);
+    } catch (error) {
+        res.status(error.statusCode || 500).json({ message: error.message });
+    }
+};
+
 export const getAgentOrders = async (req, res) => {
     try {
         const orders = await orderService.getAgentOrders(req.user.id);

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { orderAPI, paymentAPI, userAPI, authAPI, rewardAPI, settingsAPI } from '../../services/apiService';
 import { useCart } from '../../context/CartContext';
@@ -37,6 +37,7 @@ export default function CheckoutPage() {
   const [shippingAddress, setShippingAddress] = useState({ name: '', street: '', city: '', state: '', zip: '', phone: '', countryCode: '91' });
   const [isEditingAddress, setIsEditingAddress] = useState(false);
   const [paymentProcessing, setPaymentProcessing] = useState(false);
+  const submittingRef = useRef(false);
 
   const [rewardWallet, setRewardWallet] = useState(null);
   const [rewardFetchError, setRewardFetchError] = useState(false);
@@ -190,12 +191,16 @@ export default function CheckoutPage() {
   };
 
   const handlePlaceOrder = async () => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     if (!localStorage.getItem('token')) {
+      submittingRef.current = false;
       navigate('/auth/signin');
       return;
     }
 
     if (displayItems.length === 0) {
+      submittingRef.current = false;
       navigate('/');
       return;
     }
@@ -207,6 +212,7 @@ export default function CheckoutPage() {
       if (!shippingAddress || !shippingAddress.street || !shippingAddress.city || !shippingAddress.zip) {
         setError('Please fill the shipping address (street, city, zip)');
         setLoading(false);
+        submittingRef.current = false;
         return;
       }
 
@@ -242,7 +248,8 @@ export default function CheckoutPage() {
         try { await clearCart(); } catch (clearErr) { }
 
         toast.success(total === 0 ? 'Order placed successfully using rewards!' : 'Order placed successfully!');
-        navigate('/my-orders');
+        window.dispatchEvent(new CustomEvent('orderCompleted'));
+        navigate(`/order-success/${createdOrder._id}`, { replace: true, state: { order: createdOrder } });
         return;
       }
 
@@ -280,7 +287,8 @@ export default function CheckoutPage() {
               try {
                 await clearCart();
               } catch (clearErr) { }
-              navigate('/my-orders');
+              window.dispatchEvent(new CustomEvent('orderCompleted'));
+              navigate(`/order-success/${createdOrder._id}`, { replace: true, state: { order: createdOrder } });
             } else if (verifyRes?.data?.status === 'authorized') {
               setError('Payment authorized. Waiting for capture confirmation.');
             } else {
@@ -307,6 +315,7 @@ export default function CheckoutPage() {
           ondismiss: async function () {
             setPaymentProcessing(false);
             setLoading(false);
+            submittingRef.current = false;
             setError('Payment was cancelled. You can retry checkout from My Orders.');
           }
         }
@@ -316,6 +325,7 @@ export default function CheckoutPage() {
         setError('Payment failed: ' + (response.error?.description || 'Unknown error'));
         setPaymentProcessing(false);
         setLoading(false);
+        submittingRef.current = false;
         setError('Payment failed. No amount was confirmed paid.');
       });
 

@@ -95,6 +95,15 @@ export const settingsAPI = {
         const res = await api.put('/settings', data, { headers });
         return res.data;
     },
+    getSliders: () => api.get('/settings/sliders'),
+    addSlider: (files, alt = '') => {
+        const form = new FormData();
+        files.forEach(file => form.append('images', file));
+        form.append('alt', alt);
+        return api.post('/settings/sliders', form, { headers: { 'Content-Type': 'multipart/form-data' } });
+    },
+    updateSlider: (id, data) => api.patch(`/settings/sliders/${id}`, data),
+    deleteSlider: (id) => api.delete(`/settings/sliders/${id}`),
 };
 
 export const systemSettingsAPI = settingsAPI;
@@ -193,6 +202,7 @@ export const adminAPI = {
     getSlabs: () => api.get('/admin/commission-slabs'),
     createSlab: (data) => api.post('/admin/commission-slabs', data),
     updateSlab: (id, data) => api.put(`/admin/commission-slabs/${id}`, data),
+    deleteSlab: (id) => api.delete(`/admin/commission-slabs/${id}`),
 };
 
 

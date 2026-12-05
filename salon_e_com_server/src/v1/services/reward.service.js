@@ -21,70 +21,15 @@ const getRewardConfig = async () => {
 export const syncRewardStats = async (userId) => {
     const profile = await SalonOwnerProfile.findOne({ userId });
     if (!profile) return null;
-
-    // 1. Find the most recent successful redemption transaction
-    const lastRedemption = await RewardTransaction.findOne({
-        userId,
-        type: 'REWARD_REDEEMED',
-        status: 'COMPLETED'
-    }).sort({ createdAt: -1 });
-
-    let lastRedemptionEligibleCount = 0;
-
-    // 2. Fetch all valid orders chronologically
-    const allValidOrders = await Order.find({
-        customerId: userId,
-        status: { $in: [/delivered/i, /completed/i] }
-    }).sort({ createdAt: 1 });
-
-    const config = await getRewardConfig();
-    let currentEligibleCount = 0;
-
-    for (let i = 0; i < allValidOrders.length; i++) {
-        const order = allValidOrders[i];
-
-        // Match getEligibleOrderCount logic exactly
-        let isEligible = false;
-        if (i === 0) {
-            isEligible = true;
-        } else {
-            const normalizedPaymentMethod = (order.paymentMethod || '').toUpperCase();
-            const isPrepaid = normalizedPaymentMethod !== 'COD' && normalizedPaymentMethod !== 'POSTPAID' && normalizedPaymentMethod !== 'POST PAID';
-            // First order is always eligible, subsequent must be > min amount AND prepaid AND NOT have points redeemed
-            if (order.total > config.minOrderAmountForRewards && isPrepaid && !(order.pointsUsed > 0)) {
-                isEligible = true;
-            }
-        }
-
-        if (isEligible) {
-            currentEligibleCount++;
-        }
-
-        // 3. Anchoring Logic
-        if (lastRedemption) {
-            if (lastRedemption.orderId) {
-                // If linked to an order, anchor there
-                if (order._id.toString() === lastRedemption.orderId.toString()) {
-                    lastRedemptionEligibleCount = currentEligibleCount;
-                }
-            } else {
-                // If NOT linked, anchor to all eligible orders created AT OR BEFORE the redemption timestamp
-                // This handles manual redemptions or unlinked records.
-                if (order.createdAt <= lastRedemption.createdAt) {
-                    lastRedemptionEligibleCount = currentEligibleCount;
-                }
-            }
-        }
-    }
-
-    // 4. Update the profile with the ledger-anchored count
-    profile.rewardPoints.ordersCountAtLastRedemption = lastRedemptionEligibleCount;
-    await profile.save();
-
-    return { lastRedemptionEligibleCount, totalEligible: currentEligibleCount };
+    const successfulCount = await getSuccessfulOrderCount(userId);
+    return {
+        lastRedemptionEligibleCount: profile.rewardPoints?.ordersCountAtLastRedemption || 0,
+        totalEligible: successfulCount
+    };
 };
 
 export const getRewardWallet = async (userId) => {
+    await processExpiredRewards();
     // Always sync first to ensure accuracy
     await syncRewardStats(userId);
 
@@ -100,14 +45,25 @@ export const getRewardWallet = async (userId) => {
 
     // Check unlocking status
     const isUnlocked = await isRedemptionUnlocked(userId);
-    const eligibleCount = await getEligibleOrderCount(userId);
+    const eligibleCount = await getSuccessfulOrderCount(userId);
     const lastRedemptionCount = profile.rewardPoints?.ordersCountAtLastRedemption || 0;
     const ordersSinceLastRedemption = Math.max(0, eligibleCount - lastRedemptionCount);
+    const redeemed = await RewardTransaction.aggregate([
+        { $match: { userId: profile.userId, type: 'REWARD_REDEEMED', status: 'COMPLETED' } },
+        { $group: { _id: null, amount: { $sum: '$amount' } } }
+    ]);
+    const expired = await RewardTransaction.aggregate([
+        { $match: { userId: profile.userId, type: 'REWARD_EXPIRED', status: 'COMPLETED' } },
+        { $group: { _id: null, amount: { $sum: '$amount' } } }
+    ]);
 
     return {
         balance: profile.rewardPoints?.available || 0,
         locked: profile.rewardPoints?.locked || 0,
         lifetimeEarned: profile.rewardPoints?.totalLifetimeEarned || 0,
+        redeemed: redeemed[0]?.amount || 0,
+        expired: expired[0]?.amount || 0,
+        pending: profile.rewardPoints?.locked || 0,
         isUnlocked,
         deliveredOrdersCount: eligibleCount, // Frontend expects this for progress bar
         ordersSinceLastRedemption,
@@ -142,9 +98,13 @@ export const getRewardTransactions = async (userId, page = 1, limit = 20) => {
 
 // --- HELPER: Get Delivered Order Count (Any active order - for first order detection) ---
 export const getDeliveredOrderCount = async (userId, excludeOrderId = null) => {
+    return await getSuccessfulOrderCount(userId, excludeOrderId);
+};
+
+export const getSuccessfulOrderCount = async (userId, excludeOrderId = null) => {
     const query = {
         customerId: userId,
-        status: { $nin: ['CANCELLED', 'REFUNDED'] }
+        status: { $in: ['DELIVERED', 'COMPLETED'] }
     };
     if (excludeOrderId) {
         query._id = { $ne: excludeOrderId };
@@ -153,41 +113,7 @@ export const getDeliveredOrderCount = async (userId, excludeOrderId = null) => {
 };
 
 export const getEligibleOrderCount = async (userId) => {
-    // We need to fetch all delivered/completed orders to check chronology
-    const allValidOrders = await Order.find({
-        customerId: userId,
-        status: { $in: [/delivered/i, /completed/i] }
-    }).sort({ createdAt: 1 }); // Oldest first
-
-    if (allValidOrders.length === 0) return 0;
-
-    const config = await getRewardConfig();
-    let eligibleCount = 0;
-
-    for (let i = 0; i < allValidOrders.length; i++) {
-        const order = allValidOrders[i];
-
-        // 0. Orders where points were redeemed DO NOT count towards the next unlock.
-        if (order.pointsUsed && order.pointsUsed > 0) {
-            continue;
-        }
-
-        // 1. The FIRST valid order is ALWAYS eligible.
-        if (i === 0) {
-            eligibleCount++;
-            continue;
-        }
-
-        // 2. Subsequent orders MUST be > minOrderAmountForRewards AND Prepaid
-        const normalizedPaymentMethod = (order.paymentMethod || '').toUpperCase();
-        const isPrepaid = normalizedPaymentMethod !== 'COD' && normalizedPaymentMethod !== 'POSTPAID' && normalizedPaymentMethod !== 'POST PAID';
-
-        if (order.total > config.minOrderAmountForRewards && isPrepaid) {
-            eligibleCount++;
-        }
-    }
-
-    return eligibleCount;
+    return await getSuccessfulOrderCount(userId);
 };
 
 // --- 1. CALCULATE POINTS (Preview) ---
@@ -228,10 +154,8 @@ export const calculatePoints = async (userId, orderTotal, paymentMethod, pointsR
 
             let pointsForItem = 0;
             if (isFirstOrder) {
-                if (orderTotal > 300) { // Keep the order-level guard
-                    pointsForItem = Math.floor(itemTotal * (itemRewardPercentage / 100));
-                }
-            } else if (orderTotal > config.minOrderAmountForRewards && isPrepaid) {
+                pointsForItem = Math.floor(itemTotal * (itemRewardPercentage / 100));
+            } else if (orderTotal >= config.minOrderAmountForRewards && isPrepaid) {
                 pointsForItem = Math.floor(itemTotal * (itemRewardPercentage / 100));
             }
 
@@ -241,13 +165,10 @@ export const calculatePoints = async (userId, orderTotal, paymentMethod, pointsR
     }
 
     if (isFirstOrder) {
-        if (orderTotal > 300) {
-            return Math.floor(orderTotal * (defaultRewardPercentage / 100));
-        }
-        return 0;
+        return Math.floor(orderTotal * (defaultRewardPercentage / 100));
     }
 
-    if (orderTotal > config.minOrderAmountForRewards && isPrepaid) {
+    if (orderTotal >= config.minOrderAmountForRewards && isPrepaid) {
         return Math.floor(orderTotal * (defaultRewardPercentage / 100));
     }
 
@@ -283,6 +204,8 @@ export const lockOrderRewards = async (orderId) => {
 export const processOrderDeliveryRewards = async (orderId) => {
     const order = await Order.findById(orderId);
     if (!order || !order.customerId) return;
+    if (!['DELIVERED', 'COMPLETED'].includes(order.status)) return;
+    if (order.salonRewardPoints?.isCredited) return;
 
     // Avoid double processing
     const existingLedger = await RewardLedger.findOne({ orderId: order._id });
@@ -362,11 +285,11 @@ export const isRedemptionUnlocked = async (userId) => {
     const profile = await SalonOwnerProfile.findOne({ userId }).select('rewardPoints');
     if (!profile) return false;
 
-    const eligibleCount = await getEligibleOrderCount(userId);
+    const successfulCount = await getSuccessfulOrderCount(userId);
     const lastRedemptionCount = profile.rewardPoints?.ordersCountAtLastRedemption || 0;
 
-    // "After 3 eligible orders since last redemption (or start) -> user becomes eligible"
-    const ordersSinceLastRedemption = Math.max(0, eligibleCount - lastRedemptionCount);
+    // Exactly three successful subsequent orders are required after each redemption.
+    const ordersSinceLastRedemption = Math.max(0, successfulCount - lastRedemptionCount);
     return ordersSinceLastRedemption >= 3;
 };
 
@@ -399,7 +322,7 @@ export const executeRedemption = async (userId, orderId, pointsUsed) => {
     if (pointsUsed <= 0) return;
 
     const profile = await SalonOwnerProfile.findOne({ userId });
-    const currentEligibleCount = await getEligibleOrderCount(userId);
+    const currentEligibleCount = await getSuccessfulOrderCount(userId);
     const previousCount = profile?.rewardPoints?.ordersCountAtLastRedemption || 0;
 
     await SalonOwnerProfile.findOneAndUpdate({ userId }, {

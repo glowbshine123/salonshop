@@ -1,0 +1,209 @@
+# GLOWSHINE Final Live & Browser QA Report
+
+**QA date:** 2026-12-05
+**Last rerun:** 2026-12-05 16:37
+
+**Final statuses used:**
+- PASS: tested and passed
+- FAIL: tested and failed
+- BLOCKED: environment or access prevented testing
+- NOT TESTED: not attempted
+
+## 1. Environment and deployment status
+
+| Check | Status | Evidence |
+|---|---|---|
+| Frontend reachable | PASS | `https://www.glowbshine.com/` returned HTTP 200 and rendered the homepage. |
+| Backend health reachable | PASS | `https://api.glowbshine.com/api/v1/health` returned HTTP 200 with JSON. |
+| Public settings reachable | PASS | `https://api.glowbshine.com/api/v1/settings` returned HTTP 200 with JSON. |
+| Public product API reachable | PASS | `https://api.glowbshine.com/api/v1/products` returned HTTP 200 with JSON. |
+| Public stats API reachable | PASS | `https://api.glowbshine.com/api/v1/stats` returned HTTP 200 with JSON. |
+| Rewards API without authentication | PASS | Wallet endpoint returned HTTP 401. |
+| Order API without authentication | PASS | Order endpoint returned HTTP 401. |
+| Admin API without authentication | PASS | Commission Slabs endpoint returned HTTP 401. |
+| Live deployed frontend bundle | PASS/BLOCKED | The deployed bundle contains the Order Success route, but it does not contain the tested reward balance labels or homepage slider-management implementation strings. |
+
+## 2. Database inspection result
+
+Status: **BLOCKED**
+
+The MongoDB MCP connection has no active database connection. The available connection requires selection in the MongoDB VS Code sidebar.
+
+No database inspection or write operation was performed. Therefore:
+- Existing reward, commission, slider, order, and role data could not be read.
+- Database schema presence could not be live-inspected.
+- Database record state is unknown.
+
+## 3. Reward policy test results
+
+| Scenario | Status | Result |
+|---|---|---|
+| First order below 1000, prepaid | NOT TESTED | Controlled customer account and successful order data unavailable. |
+| First order below 1000, COD | NOT TESTED | Controlled customer account unavailable. |
+| First order above 1000 | NOT TESTED | Controlled customer account unavailable. |
+| Second order below 1000 | NOT TESTED | No controlled order history or database access. |
+| Second order above 1000, COD | NOT TESTED | No controlled order history or database access. |
+| Second order above 1000, prepaid | NOT TESTED | No controlled order history or database access. |
+| 3% product reward | NOT TESTED | Database/product records could not be inspected. |
+| 5% product reward | NOT TESTED | Database/product records could not be inspected. |
+| 10% product reward | NOT TESTED | Database/product records could not be inspected. |
+| Multi-product product-wise calculation | NOT TESTED | Controlled order unavailable. |
+| Three-order redemption unlock | NOT TESTED | Customer account and database access unavailable. |
+| Three-order redemption lock | NOT TESTED | Customer account and database access unavailable. |
+| Four-month expiry | NOT TESTED | Database access unavailable. |
+| Cancelled/failed/unpaid order exclusion | NOT TESTED | Controlled order history unavailable. |
+| Duplicate reward credit prevention | NOT TESTED | Payment callbacks could not be repeated in production. |
+| Reward balance/history/expired display | NOT TESTED | Authenticated reward page unavailable. |
+
+## 4. Order flow test results
+
+| Test | Status | Result |
+|---|---|---|
+| Guest checkout access | PASS | Direct `/checkout` navigation redirected to `/auth/signin`. |
+| Prepaid successful order | NOT TESTED | No approved test account or test payment environment. |
+| COD successful order | NOT TESTED | No controlled customer account; real order prohibited. |
+| Failed payment | NOT TESTED | No approved test payment environment. |
+| Pending payment | NOT TESTED | No approved test payment environment. |
+| Confirmation page | NOT TESTED | Live authenticated order placement prohibited. |
+| View Order action | NOT TESTED | Requires a real controlled order result. |
+| Continue Shopping action | NOT TESTED | Requires confirmation-page runtime testing. |
+| Duplicate submission | NOT TESTED | Requires controlled checkout submission. |
+| Refresh/Back re-submission | NOT TESTED | Requires controlled checkout submission. |
+
+## 5. Commission slab test results
+
+| Test | Status | Result |
+|---|---|---|
+| Open Commission Slabs | BLOCKED | Authorized admin account unavailable. |
+| Create bracket | BLOCKED | Authorized admin account unavailable. |
+| Edit bracket | BLOCKED | Authorized admin account unavailable. |
+| Delete bracket | BLOCKED | Authorized admin account unavailable. |
+| Missing-value validation | NOT TESTED | Admin UI unavailable without authentication. |
+| Invalid range validation | NOT TESTED | Admin UI unavailable without authentication. |
+| Overlap/duplicate validation | NOT TESTED | Database/admin access unavailable. |
+| Persistence after refresh | NOT TESTED | No safe test bracket could be created. |
+| Commission calculation use | NOT TESTED | No controlled order or agent transaction. |
+
+## 6. Homepage image slider test results
+
+| Test | Status | Result |
+|---|---|---|
+| Public homepage slider | PASS | Desktop browser rendering showed the existing coffee slider and static homepage images. |
+| Public slider API | FAIL | `GET /api/v1/settings/sliders` returned HTTP 404 on the live backend. |
+| Live deployed slider admin implementation | FAIL/BLOCKED | The deployed frontend bundle did not contain the Homepage Slider settings implementation. |
+| Add/upload image | BLOCKED | No authorized admin account or live slider API route. |
+| Preview | BLOCKED | Admin slider UI is not present in the deployed bundle. |
+| Edit/enable-disable/order | BLOCKED | Admin slider UI/API unavailable. |
+| Delete | BLOCKED | Admin slider UI/API unavailable. |
+| Mobile layout | NOT TESTED | Browser automation viewport testing was not available. |
+| Invalid image type/size | NOT TESTED | Requires upload UI/API that is not live. |
+
+## 7. Role permission and API security results
+
+| Test | Status | Result |
+|---|---|---|
+| Guest checkout frontend redirect | PASS | `/checkout` redirects to `/auth/signin`. |
+| Guest order API | PASS | `POST /api/v1/orders` returned HTTP 401. |
+| Guest payment API | BLOCKED | No approved test credentials. |
+| Guest rewards API | PASS | `GET /api/v1/rewards/wallet` returned HTTP 401. |
+| Guest admin API | PASS | Admin Commission Slabs endpoint returned HTTP 401. |
+| Customer frontend order flow | NOT TESTED | Customer test account unavailable. |
+| Admin direct order creation rejection | NOT TESTED | Admin test authentication unavailable. |
+| Agent direct order creation rejection | NOT TESTED | Agent test authentication unavailable. |
+| Admin order management | BLOCKED | Admin test account unavailable. |
+| Agent assigned-order management | BLOCKED | Agent test account unavailable. |
+
+## 8. Mobile and desktop results
+
+| Test | Status | Result |
+|---|---|---|
+| Desktop homepage layout | PASS | Homepage loaded and rendered at desktop viewport. |
+| Desktop navigation and public content | PASS | Header, category, latest-arrivals, benefits, stats, footer, and WhatsApp elements rendered. |
+| Mobile layout | NOT TESTED | No viewport-resize automation or mobile device session was available. |
+| Browser console | NOT TESTED | Browser console capture was not exposed by the available QA session. |
+| Network failed-request inspection | BLOCKED | Page/network trace tooling was not available. |
+
+## 9. Login, navigation, and regression
+
+| Test | Status | Result |
+|---|---|---|
+| Login page rendering | PASS | `/auth/signin` rendered email, password, forgot-password, sign-in, and registration controls. |
+| Direct unauthenticated admin route | PASS | `/admin/settings` redirected to `/auth/signin`. |
+| Direct unauthenticated checkout route | PASS | `/checkout` redirected to `/auth/signin`. |
+| Homepage/public regression | PASS | Public homepage and public footer navigation rendered successfully. |
+| Login/logout with real account | NOT TESTED | Test credentials unavailable. |
+| Registration/profile/cart/checkout | NOT TESTED | Account-dependent controlled testing unavailable. |
+| Existing admin/agent dashboards | NOT TESTED | Test accounts unavailable. |
+
+## 10. Existing versus newly introduced lint issues
+
+Frontend lint reported 89 repository-wide problems: 70 errors and 19 warnings.
+
+The major categories are pre-existing unused variables/imports, React Fast Refresh export warnings, React hook dependency warnings, and an existing impure `Math.random()` use in the sidebar skeleton.
+
+The two new QA verification files and the new live-facing code components were not identified as separate lint-specific failures during the existing lint run. A clean lint baseline could not be established because the repository already contains the 89 reported problems.
+
+## 11. Bugs and recommended fixes
+
+### BUG-1: Live slider API is missing
+
+- Status: FAIL
+- Evidence: `GET https://api.glowbshine.com/api/v1/settings/sliders` returned HTTP 404.
+- Impact: Homepage slider upload/manage APIs are not reachable in the live backend.
+- Small safe fix: Deploy the updated backend build containing the slider routes and controller exports. Re-run the route after deployment.
+
+### BUG-2: Live frontend does not expose slider administration
+
+- Status: FAIL/BLOCKED
+- Evidence: The deployed frontend JavaScript did not contain `Homepage Slider`, `settings/sliders`, or the slider preview/upload implementation.
+- Impact: Admin cannot manage dynamic slider images in the live deployment.
+- Small safe fix: Deploy the updated frontend build and confirm `/admin/settings?tab=slider` renders the slider settings component.
+
+### BUG-3: Reward UI additions not present in the inspected live bundle
+
+- Status: BLOCKED/FAIL for live verification
+- Evidence: The deployed bundle did not contain `Pending Rewards`, `Redeemed Points`, or `Expired Points`.
+- Impact: Live reward UI additions could not be verified.
+- Small safe fix: Deploy the latest frontend build, then test an authenticated customer reward account.
+
+## 12. Tests not performed and reasons
+
+1. Reward-policy scenarios requiring successful order history were blocked by unavailable controlled accounts and database access.
+2. COD, prepaid, pending, failed, and duplicate-order browser tests were blocked to avoid real production transactions.
+3. Commission create/edit/delete testing was blocked by unavailable authorized admin authentication.
+4. Dynamic slider upload/edit/delete testing was blocked because the live backend route is missing and no admin account is available.
+5. Database record inspection was blocked because no MongoDB MCP connection is active.
+6. Authenticated Admin/Agent direct API testing was blocked because separate test credentials were unavailable.
+7. Mobile, console, and network trace testing were blocked by unavailable viewport/network QA tooling.
+
+## 13. Final verification status
+
+### Rerun results
+
+The verification suite was rerun on 2026-12-05:
+
+- Backend `node --test`: PASS — 13 tests passed, 0 failed.
+- Backend JavaScript syntax validation: PASS.
+- Frontend production build: PASS.
+- Frontend lint: FAIL — 89 existing repository-wide problems (70 errors, 19 warnings).
+- Backend health, settings, products, and stats: PASS.
+- Unauthenticated reward and order APIs: PASS — returned HTTP 401.
+- Live slider API: FAIL — returned HTTP 404.
+- Login page browser rendering: PASS.
+
+**FINAL STATUS: BLOCKED**
+
+Only public reachability, unauthenticated API guards, guest checkout redirect, public homepage rendering, and build/backend test status could be verified. The required end-to-end and data-dependent scenarios could not be conclusively verified.
+
+The implementation must not be reported as fully verified until:
+- The frontend and backend updated builds are deployed.
+- The slider API returns and persists correctly.
+- Controlled Customer, Admin, and Agent accounts are available.
+- MongoDB is read-only inspected or policy scenarios are tested through an isolated staging environment.
+
+## Explicit confirmations
+
+- **Database schema unchanged:** Confirmed in the repository diff; no schema or migration files were modified.
+- **Production data unchanged:** No database, order, reward, commission, slider, or user data was modified.
+- **No destructive operations performed:** No reset, seed, migration, truncate, delete, or rollback was executed.
+- **No unapproved production transactions created:** No live customer order, payment, refund, or reward transaction was created.

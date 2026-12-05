@@ -3,6 +3,7 @@ import {
     Shield,
     User,
     Gift
+    ,Image
 } from 'lucide-react';
 import {
     NavigationMenu,
@@ -17,11 +18,12 @@ import RewardSettings from './settings/RewardSettings';
 import GatewaySettings from './settings/GatewaySettings';
 import PaymentSettings from './settings/PaymentSettings';
 import SecuritySettings from '../../components/user/SecuritySettings';
+import SliderSettings from './settings/SliderSettings';
 
 export default function AdminSettings() {
     const [searchParams, setSearchParams] = useSearchParams();
     const currentTab = searchParams.get('tab')?.toUpperCase() || 'PROFILE';
-    const activeTab = ['PROFILE', 'REWARDS', 'SECURITY'].includes(currentTab) ? currentTab : 'PROFILE';
+    const activeTab = ['PROFILE', 'REWARDS', 'SECURITY', 'SLIDER'].includes(currentTab) ? currentTab : 'PROFILE';
 
     const setActiveTab = (tabId) => {
         setSearchParams({ tab: tabId.toLowerCase() });
@@ -31,6 +33,7 @@ export default function AdminSettings() {
         { id: 'PROFILE', label: 'Profile', icon: User },
         { id: 'REWARDS', label: 'Reward Engine', icon: Gift },
         { id: 'SECURITY', label: 'Security', icon: Shield },
+        { id: 'SLIDER', label: 'Homepage Slider', icon: Image },
         // { id: 'GATEWAY', label: 'Gateway', icon: Zap },
         // { id: 'PAYMENT', label: 'Payment', icon: CreditCard },
         // { id: 'GENERAL', label: 'Platform Settings', icon: Globe },
@@ -70,6 +73,7 @@ export default function AdminSettings() {
                     {activeTab === 'PROFILE' && <ProfileSettings />}
                     {activeTab === 'REWARDS' && <RewardSettings />}
                     {activeTab === 'SECURITY' && <SecuritySettings />}
+                    {activeTab === 'SLIDER' && <SliderSettings />}
                     {activeTab === 'GATEWAY' && <GatewaySettings />}
                     {activeTab === 'PAYMENT' && <PaymentSettings />}
                 </div>

@@ -18,6 +18,7 @@ export default function RewardPage() {
     const [transactions, setTransactions] = useState([]);
     const { startLoading, finishLoading } = useLoading();
     const [loading, setLoading] = useState(true);
+    const [error, setError] = useState('');
 
     const formatExpiryDate = (dateString) => {
         if (!dateString) return '-';
@@ -47,6 +48,7 @@ export default function RewardPage() {
                 setTransactions(trxRes.data.transactions);
             } catch (err) {
                 console.error("Error fetching rewards:", err);
+                setError(err.response?.data?.message || 'Unable to load your reward information.');
             } finally {
                 setLoading(false);
                 finishLoading();
@@ -71,6 +73,11 @@ export default function RewardPage() {
     return (
         <div className="min-h-screen bg-white py-6">
             <div className="max-w-7xl mx-auto space-y-4 px-4 md:px-6 lg:px-8">
+                {error && (
+                    <div className="rounded-lg border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm font-bold text-destructive">
+                        {error}
+                    </div>
+                )}
                 {/* Header */}
                 <div className="px-2">
                     <h1 className="text-3xl font-black text-foreground tracking-tight">My Rewards</h1>
@@ -142,6 +149,21 @@ export default function RewardPage() {
                                 <span>Total value generated</span>
                             </div>
                         </div>
+                    </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className="bg-card border border-border rounded-lg p-5">
+                        <p className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Pending Rewards</p>
+                        <p className="text-2xl font-black mt-2">{Number(wallet.pending || 0).toLocaleString()}</p>
+                    </div>
+                    <div className="bg-card border border-border rounded-lg p-5">
+                        <p className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Redeemed Points</p>
+                        <p className="text-2xl font-black mt-2">{Number(wallet.redeemed || 0).toLocaleString()}</p>
+                    </div>
+                    <div className="bg-card border border-border rounded-lg p-5">
+                        <p className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Expired Points</p>
+                        <p className="text-2xl font-black mt-2">{Number(wallet.expired || 0).toLocaleString()}</p>
                     </div>
                 </div>
 

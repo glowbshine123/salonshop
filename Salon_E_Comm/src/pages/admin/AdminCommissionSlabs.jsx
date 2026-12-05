@@ -113,7 +113,6 @@ export default function AdminCommissionSlabs() {
                 <Button
                     onClick={() => handleOpenModal()}
                     className=""
-                    disabled={slabs.length !== 0}
                 >
                     <Plus size={18} />
                     NEW BRACKET
@@ -154,6 +153,22 @@ export default function AdminCommissionSlabs() {
 
                                     <Button variant="ghost" size="icon" onClick={() => handleOpenModal(slab)}>
                                         <Edit2 size={16} />
+                                    </Button>
+                                    <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        onClick={async () => {
+                                            if (!window.confirm('Delete this commission bracket?')) return;
+                                            try {
+                                                await adminAPI.deleteSlab(slab._id);
+                                                toast.success('Commission bracket deleted');
+                                                fetchSlabs();
+                                            } catch (err) {
+                                                toast.error(err.response?.data?.message || 'Failed to delete bracket');
+                                            }
+                                        }}
+                                    >
+                                        <Trash2 size={16} />
                                     </Button>
                                 </div>
 

@@ -19,7 +19,16 @@ if (isCloudinaryConfigured) {
             transformation: [{ width: 800, height: 800, crop: 'limit' }]
         }
     });
-    upload = multer({ storage: storage });
+    upload = multer({
+        storage,
+        limits: { fileSize: 5 * 1024 * 1024 },
+        fileFilter: (req, file, cb) => {
+            if (!/^image\/(jpeg|png|webp|avif)$/.test(file.mimetype)) {
+                return cb(new Error('Only JPG, PNG, WEBP and AVIF images are allowed.'));
+            }
+            cb(null, true);
+        }
+    });
 } else {
     // Disk Storage Configuration
     const storage = multer.diskStorage({
@@ -40,7 +49,16 @@ if (isCloudinaryConfigured) {
     });
 
     console.warn('[upload.middleware] Cloudinary not configured. Using local disk storage public/uploads.');
-    upload = multer({ storage: storage });
+    upload = multer({
+        storage,
+        limits: { fileSize: 5 * 1024 * 1024 },
+        fileFilter: (req, file, cb) => {
+            if (!/^image\/(jpeg|png|webp|avif)$/.test(file.mimetype)) {
+                return cb(new Error('Only JPG, PNG, WEBP and AVIF images are allowed.'));
+            }
+            cb(null, true);
+        }
+    });
 }
 
 export default upload;

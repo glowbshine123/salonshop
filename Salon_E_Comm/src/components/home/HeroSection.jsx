@@ -1,12 +1,22 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Button } from '../ui/button';
 import { Swiper, SwiperSlide } from 'swiper/react';
 import { Autoplay, EffectFade } from 'swiper/modules';
 import 'swiper/css';
 import 'swiper/css/autoplay';
 import 'swiper/css/effect-fade';
+import { settingsAPI } from '../../services/apiService';
 
-const HeroSection = ({ navigate }) => (
+const HeroSection = ({ navigate }) => {
+    const [sliderImages, setSliderImages] = useState([]);
+
+    useEffect(() => {
+        settingsAPI.getSliders()
+            .then(res => setSliderImages(Array.isArray(res.data) ? res.data : []))
+            .catch(() => setSliderImages([]));
+    }, []);
+
+    return (
     <section className="relative w-full pb-4 md:pb-0 md:h-[350px] overflow-hidden">
         <img src="/bg/b4.png" alt="bg" className='absolute w-full h-full object-cover' />
 
@@ -43,7 +53,7 @@ const HeroSection = ({ navigate }) => (
                         loop={true}
                         className="w-full h-full"
                     >
-                        {[
+                        {(sliderImages.length > 0 ? sliderImages : [
                             {
                                 src: "/images/slider/glowbshine-rice-water-new.jpg",
                                 alt: "Glow B Shine rice water cream, charcoal scrub, and rice gel products"
@@ -60,7 +70,7 @@ const HeroSection = ({ navigate }) => (
                                 src: "/images/slider/glowbshine-d-tan-new.jpeg",
                                 alt: "Glow B Shine D-Tan scrub, gel, and cream products"
                             }
-                        ].map((img) => (
+                        ]).map((img) => (
                             <SwiperSlide key={img.src}>
                                 <img
                                     src={img.src}
@@ -75,6 +85,7 @@ const HeroSection = ({ navigate }) => (
             </div>
         </div>
     </section>
-);
+    );
+};
 
 export default HeroSection;

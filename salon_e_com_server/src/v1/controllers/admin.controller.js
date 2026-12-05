@@ -98,6 +98,15 @@ export const updateSlab = async (req, res) => {
     }
 };
 
+export const deleteSlab = async (req, res) => {
+    try {
+        await commissionSlabService.deleteSlab(req.params.id);
+        res.json({ message: 'Commission slab deleted' });
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ message: error.message });
+    }
+};
+
 export const triggerAutoDisbursement = async (req, res) => {
     try {
         const results = await settlementService.processMonthlySettlement();
