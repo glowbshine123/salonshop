@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
     Users,
     DollarSign,
@@ -91,9 +91,12 @@ export default function AdminAgents() {
         transactionId: '',
         payoutMethod: 'upi',
         notes: '',
-        status: 'pending'
+        paymentVerified: false
     });
     const [payoutLoading, setPayoutLoading] = useState(false);
+    const [settlementLoading, setSettlementLoading] = useState(false);
+    const [settlementSummary, setSettlementSummary] = useState(null);
+    const payoutSummaryRequest = useRef(0);
 
     const generatePassword = () => {
         const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*";
@@ -203,30 +206,46 @@ export default function AdminAgents() {
         }
     };
 
-    const openPayoutModal = (agent) => {
+    const openPayoutModal = async (agent) => {
         setSelectedAgentForPayout(agent);
+        const requestId = ++payoutSummaryRequest.current;
+        setSettlementSummary(null);
         setPayoutData({
             transactionId: '',
             payoutMethod: 'upi',
             notes: '',
-            status: 'pending'
+            paymentVerified: false
         });
         setShowSettlementModal(true);
+        setSettlementLoading(true);
+        try {
+            const response = await adminAPI.getUnsettledCommissionSummary({ agentId: agent._id });
+            if (requestId === payoutSummaryRequest.current) setSettlementSummary(response.data);
+        } catch (error) {
+            if (requestId === payoutSummaryRequest.current) {
+                toast.error(error.response?.data?.message || 'Unable to load unsettled commissions');
+            }
+        } finally {
+            if (requestId === payoutSummaryRequest.current) setSettlementLoading(false);
+        }
     };
 
     const handleProcessPayout = async (e) => {
         e.preventDefault();
         if (!selectedAgentForPayout) return;
+        if (!settlementSummary ||
+            settlementSummary.agentId !== selectedAgentForPayout._id ||
+            settlementSummary.amount <= 0 ||
+            !settlementSummary.canSettle) {
+            toast.error('No eligible unsettled commissions are available for this closed month.');
+            return;
+        }
 
         setPayoutLoading(true);
         try {
-            const now = new Date();
-            const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-
             await adminAPI.createSettlement({
                 agentId: selectedAgentForPayout._id,
-                amount: selectedAgentForPayout.agentProfile?.currentMonthEarnings || 0,
-                month: month,
+                month: settlementSummary.month,
                 ...payoutData
             });
 
@@ -810,13 +829,27 @@ export default function AdminAgents() {
 
                                     <div className="p-7 bg-primary rounded-lg text-white shadow-xl shadow-primary/20 group relative overflow-hidden">
                                         <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full -mr-16 -mt-16 blur-2xl group-hover:bg-white/20 transition-all"></div>
-                                        <p className="text-[10px] font-black text-primary-muted/70 uppercase tracking-[0.2em] mb-2">Unsettled Commissions</p>
+                                        <p className="text-[10px] font-black text-primary-muted/70 uppercase tracking-[0.2em] mb-2">
+                                            Unsettled Commissions · {settlementSummary?.month || 'Previous Closed Month'}
+                                        </p>
                                         <div className="flex items-baseline gap-2">
                                             <span className="text-xs font-bold text-primary-muted/70">₹</span>
                                             <h4 className="text-4xl font-black tracking-tighter leading-none italic">
-                                                {(selectedAgentForPayout.agentProfile?.currentMonthEarnings || 0).toLocaleString()}
+                                                {settlementLoading
+                                                    ? '...'
+                                                    : (settlementSummary?.amount || 0).toLocaleString()}
                                             </h4>
                                         </div>
+                                        {settlementSummary && (
+                                            <p className="mt-2 text-[9px] font-bold uppercase tracking-widest text-primary-muted/70">
+                                                {settlementSummary.totalCommissions} commission entries · {settlementSummary.totalOrders} orders
+                                            </p>
+                                        )}
+                                        {settlementSummary && !settlementSummary.canSettle && (
+                                            <p className="mt-2 text-[9px] font-bold text-red-100">
+                                                This month has no payable balance or requires settlement reconciliation.
+                                            </p>
+                                        )}
                                     </div>
                                 </div>
                             </div>
@@ -845,7 +878,7 @@ export default function AdminAgents() {
                                             </div>
                                         </div>
 
-                                        <div className="grid grid-cols-2 gap-4">
+                                        <div className="space-y-2">
                                             <div className="space-y-2">
                                                 <label className="text-[9px] font-black text-neutral-400 uppercase tracking-widest ml-1">Payout Method</label>
                                                 <Select value={payoutData.payoutMethod} onValueChange={(v) => setPayoutData({ ...payoutData, payoutMethod: v })}>
@@ -857,24 +890,6 @@ export default function AdminAgents() {
                                                         <SelectItem value="gpay" className="text-[10px] font-black uppercase tracking-widest">GPay</SelectItem>
                                                         <SelectItem value="bank_transfer" className="text-[10px] font-black uppercase tracking-widest">Bank Transfer</SelectItem>
                                                         <SelectItem value="other" className="text-[10px] font-black uppercase tracking-widest">Other</SelectItem>
-                                                    </SelectContent>
-                                                </Select>
-                                            </div>
-                                            <div className="space-y-2">
-                                                <label className="text-[9px] font-black text-neutral-400 uppercase tracking-widest ml-1">Current Status</label>
-                                                <Select value={payoutData.status} onValueChange={(v) => setPayoutData({ ...payoutData, status: v })}>
-                                                    <SelectTrigger className={cn(
-                                                        "h-12 border-neutral-100 rounded-md text-[10px] font-black uppercase tracking-widest",
-                                                        payoutData.status === 'paid' ? "bg-primary/10 text-primary" : "bg-amber-50 text-amber-600"
-                                                    )}>
-                                                        <SelectValue />
-                                                    </SelectTrigger>
-                                                    <SelectContent className="bg-white border-neutral-100 rounded-xl shadow-xl">
-                                                        <SelectItem value="pending" className="text-[10px] font-black uppercase tracking-widest">Pending</SelectItem>
-                                                        <SelectItem value="processing" className="text-[10px] font-black uppercase tracking-widest">Processing</SelectItem>
-                                                        <SelectItem value="paid" className="text-[10px] font-black uppercase tracking-widest">Paid</SelectItem>
-                                                        <SelectItem value="cancelled" className="text-[10px] font-black uppercase tracking-widest">Cancelled</SelectItem>
-                                                        <SelectItem value="rejected" className="text-[10px] font-black uppercase tracking-widest">Rejected</SelectItem>
                                                     </SelectContent>
                                                 </Select>
                                             </div>
@@ -902,9 +917,20 @@ export default function AdminAgents() {
                                         </div>
                                     </div>
 
+                                    <label className="flex items-start gap-3 rounded-md border border-amber-200 bg-amber-50 p-4 text-[10px] font-bold text-amber-900">
+                                        <input
+                                            type="checkbox"
+                                            required
+                                            checked={payoutData.paymentVerified}
+                                            onChange={e => setPayoutData({ ...payoutData, paymentVerified: e.target.checked })}
+                                            className="mt-0.5 accent-primary"
+                                        />
+                                        <span>I independently verified that this payment has already been completed and the transaction ID above is valid. This records the settlement as paid.</span>
+                                    </label>
+
                                     <button
                                         type="submit"
-                                        disabled={payoutLoading}
+                                        disabled={payoutLoading || settlementLoading || !settlementSummary?.canSettle || !payoutData.paymentVerified || !payoutData.transactionId.trim()}
                                         className="w-full py-4.5 bg-neutral-900 hover:bg-primary text-white font-black text-xs uppercase tracking-[0.2em] rounded-md transition-all shadow-xl shadow-neutral-900/10 active:scale-[0.98] disabled:opacity-50 flex items-center justify-center gap-3 group"
                                     >
                                         {payoutLoading ? <Loader2 className="animate-spin" size={16} /> : (

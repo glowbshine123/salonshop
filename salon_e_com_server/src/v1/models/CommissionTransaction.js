@@ -7,7 +7,7 @@ const commissionTransactionSchema = new mongoose.Schema({
     month: { type: String, required: true }, // YYYY-MM
     status: {
         type: String,
-        enum: ['PENDING', 'SETTLED'],
+        enum: ['PENDING', 'PROCESSING', 'SETTLED', 'CANCELLED'],
         default: 'PENDING'
     }
 }, { timestamps: true });

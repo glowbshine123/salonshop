@@ -15,6 +15,20 @@ const settlementSchema = new mongoose.Schema({
     },
     transactionId: { type: String },
     notes: { type: String },
+    paymentVerifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    paymentVerifiedAt: { type: Date },
+    statusHistory: [{
+        status: {
+            type: String,
+            enum: ['pending', 'processing', 'paid', 'rejected', 'cancelled'],
+            required: true
+        },
+        changedAt: { type: Date, default: Date.now },
+        source: { type: String, enum: ['system', 'admin', 'manual', 'razorpay-webhook'], required: true },
+        actorId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        transactionId: String,
+        note: String
+    }],
     status: {
         type: String,
         enum: ['pending', 'processing', 'paid', 'rejected', 'cancelled'],

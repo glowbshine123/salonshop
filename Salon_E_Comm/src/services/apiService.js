@@ -195,6 +195,7 @@ export const agentAPI = {
 
 export const adminAPI = {
     getSettlements: (params) => api.get('/admin/settlements', { params }),
+    getUnsettledCommissionSummary: (params) => api.get('/admin/settlements/unsettled', { params }),
     getSettlementStats: () => api.get('/admin/settlements/stats'),
     createSettlement: (data) => api.post('/admin/settlements', data),
     updateSettlement: (id, data) => api.patch(`/admin/settlements/${id}`, data),

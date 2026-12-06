@@ -230,7 +230,10 @@ const handlePayoutEvent = async (event, payload) => {
     const status = getSettlementStatusForPayoutEvent(event);
     if (!status || settlement.status === status) return;
 
-    await updateSettlementStatus(settlement._id, { status });
+    await updateSettlementStatus(settlement._id, { status }, {
+        source: 'razorpay-webhook',
+        event
+    });
     if (status === 'paid') {
         await notificationService.createNotification({
             userId: settlement.agentId,

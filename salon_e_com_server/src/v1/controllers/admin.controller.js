@@ -7,6 +7,7 @@ import Order from '../models/Order.js';
 import Product from '../models/Product.js';
 import Commission from '../models/Commission.js';
 import SystemSettings from '../models/SystemSettings.js';
+import { getSettlementMonthFilter, settlementStatuses } from '../utils/settlement.util.js';
 
 // REMOVED: getPayoutRequests (Legacy)
 // REMOVED: approvePayout (Legacy)
@@ -18,8 +19,14 @@ export const getAllSettlements = async (req, res) => {
         const skip = (page - 1) * limit;
         const { search, month, year, status } = req.query;
 
-        let query = {};
-        if (month) query.month = month;
+        const query = {};
+        let monthFilter;
+        try {
+            monthFilter = getSettlementMonthFilter(month, year);
+        } catch (error) {
+            return res.status(400).json({ message: error.message });
+        }
+        if (monthFilter) query.month = monthFilter.month;
         if (search) {
             const userQuery = {
                 $or: [
@@ -32,18 +39,10 @@ export const getAllSettlements = async (req, res) => {
             query.agentId = { $in: users.map(u => u._id) };
         }
 
-        if (month) {
-            query.month = { $regex: month, $options: 'i' };
-        }
-
-        if (year) {
-            // Check if month already has a year (YYYY-MM), if not, filter by created year
-            const startYear = new Date(`${year}-01-01`);
-            const endYear = new Date(`${year}-12-31T23:59:59`);
-            query.createdAt = { $gte: startYear, $lte: endYear };
-        }
-
         if (status) {
+            if (!settlementStatuses.includes(status)) {
+                return res.status(400).json({ message: 'Settlement status filter is invalid.' });
+            }
             query.status = status;
         }
 
@@ -67,6 +66,16 @@ export const getAllSettlements = async (req, res) => {
         });
     } catch (error) {
         res.status(500).json({ message: error.message });
+    }
+};
+
+export const getUnsettledCommissionSummary = async (req, res) => {
+    try {
+        const { agentId, month } = req.query;
+        const summary = await settlementService.getUnsettledCommissionSummary(agentId, month);
+        res.json(summary);
+    } catch (error) {
+        res.status(400).json({ message: error.message });
     }
 };
 
@@ -121,8 +130,8 @@ export const triggerAutoDisbursement = async (req, res) => {
 
 export const createManualSettlement = async (req, res) => {
     try {
-        const settlement = await settlementService.createManualSettlement(req.body);
-        res.status(201).json(settlement);
+        const settlement = await settlementService.createManualSettlement(req.body, req.user._id);
+        res.status(200).json(settlement);
     } catch (error) {
         res.status(400).json({ message: error.message });
     }
@@ -131,7 +140,10 @@ export const createManualSettlement = async (req, res) => {
 export const updateSettlement = async (req, res) => {
     try {
         const { id } = req.params;
-        const settlement = await settlementService.updateSettlementStatus(id, req.body);
+        const settlement = await settlementService.updateSettlementStatus(id, req.body, {
+            source: 'admin',
+            adminId: req.user._id
+        });
         res.json(settlement);
     } catch (error) {
         res.status(400).json({ message: error.message });

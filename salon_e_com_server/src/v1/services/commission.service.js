@@ -10,7 +10,10 @@ export const calculateCommission = async (order) => {
     const deliveredCount = await rewardService.getDeliveredOrderCount(order.customerId, order._id);
     const isFirstOrder = deliveredCount === 0;
 
-    const existingTransaction = await CommissionTransaction.findOne({ orderId: order._id });
+    const existingTransaction = await CommissionTransaction.findOne({
+        orderId: order._id,
+        status: { $ne: 'CANCELLED' }
+    });
     if (existingTransaction) {
         order.commissionCalculated = true;
         await order.save();
@@ -95,10 +98,11 @@ export const deductCommission = async (order) => {
         return null;
     }
 
-    const transaction = await CommissionTransaction.findOne({ orderId: order._id });
-    if (!transaction || transaction.status === 'SETTLED') {
-        // If already settled, we might need a clawback logic, 
-        // but per requirements, we deduct from currentMonthEarnings.
+    const transaction = await CommissionTransaction.findOne({
+        orderId: order._id,
+        status: 'PENDING'
+    });
+    if (!transaction || transaction.status !== 'PENDING') {
         return null;
     }
 
@@ -111,13 +115,15 @@ export const deductCommission = async (order) => {
     const agentProfile = await AgentProfile.findOne({ userId: agent._id });
 
     if (agentProfile) {
-        agentProfile.currentMonthEarnings = (agentProfile.currentMonthEarnings || 0) - deductionAmount;
+        agentProfile.currentMonthEarnings = Math.max(
+            0,
+            (agentProfile.currentMonthEarnings || 0) - deductionAmount
+        );
         await agentProfile.save();
     }
 
-    // Delete or mark transaction as cancelled? 
-    // Requirements say "Update the transaction record accordingly"
-    await CommissionTransaction.deleteOne({ _id: transaction._id });
+    transaction.status = 'CANCELLED';
+    await transaction.save();
 
     order.commissionCalculated = false; // Allow recalculation if it somehow becomes COMPLETED again?
     await order.save();

@@ -5,7 +5,11 @@ import RewardLedger from '../models/RewardLedger.js';
 import RewardTransaction from '../models/RewardTransaction.js';
 import * as notificationService from './notification.service.js';
 import SystemSettings from '../models/SystemSettings.js';
-import { isSuccessfulRewardOrder, successfulRewardPaymentFilter } from '../utils/reward.util.js';
+import {
+    isSuccessfulRewardOrder,
+    successfulRewardPaymentFilter,
+    summarizeRewardWallet
+} from '../utils/reward.util.js';
 
 const getRewardConfig = async () => {
     let settings = await SystemSettings.findOne();
@@ -16,6 +20,16 @@ const getRewardConfig = async () => {
         };
     }
     return settings.rewardConfig;
+};
+
+const getAvailableLedgerBalance = async (userId, session = null) => {
+    const balanceQuery = RewardLedger.aggregate([
+        { $match: { userId: new mongoose.Types.ObjectId(userId), status: 'ACTIVE', pointsRemaining: { $gt: 0 } } },
+        { $group: { _id: null, balance: { $sum: '$pointsRemaining' } } }
+    ]);
+    if (session) balanceQuery.session(session);
+    const [result] = await balanceQuery;
+    return result?.balance || 0;
 };
 
 // --- 8. GET REWARD DATA (API Support) ---
@@ -31,40 +45,55 @@ export const syncRewardStats = async (userId) => {
 
 export const getRewardWallet = async (userId) => {
     await processExpiredRewards();
-    // Always sync first to ensure accuracy
     await syncRewardStats(userId);
 
     const profile = await SalonOwnerProfile.findOne({ userId }).select('rewardPoints');
-    if (!profile) return null;
 
     // Get active ledgers for detailed breakdown
     const activeLedgers = await RewardLedger.find({
         userId,
         status: 'ACTIVE',
         pointsRemaining: { $gt: 0 }
-    }).sort({ expiresAt: 1 });
+    }).sort({ expiresAt: 1 }).limit(3);
 
     // Check unlocking status
     const isUnlocked = await isRedemptionUnlocked(userId);
     const eligibleCount = await getSuccessfulOrderCount(userId);
-    const lastRedemptionCount = profile.rewardPoints?.ordersCountAtLastRedemption || 0;
+    const lastRedemptionCount = profile?.rewardPoints?.ordersCountAtLastRedemption || 0;
     const ordersSinceLastRedemption = Math.max(0, eligibleCount - lastRedemptionCount);
-    const redeemed = await RewardTransaction.aggregate([
-        { $match: { userId: profile.userId, type: 'REWARD_REDEEMED', status: 'COMPLETED' } },
-        { $group: { _id: null, amount: { $sum: '$amount' } } }
+    const [availableBalance, transactionTotals, lifetimeTotals] = await Promise.all([
+        getAvailableLedgerBalance(userId),
+        RewardTransaction.aggregate([
+            {
+                $match: {
+                    userId,
+                    type: { $in: ['REWARD_LOCKED', 'REWARD_EARNED', 'REWARD_REDEEMED', 'REWARD_EXPIRED'] },
+                    status: { $in: ['PENDING', 'COMPLETED'] }
+                }
+            },
+            { $group: { _id: { type: '$type', status: '$status' }, amount: { $sum: '$amount' } } }
+        ]),
+        RewardTransaction.aggregate([
+            {
+                $match: {
+                    userId,
+                    type: 'REWARD_EARNED',
+                    status: 'COMPLETED',
+                    orderId: { $ne: null }
+                }
+            },
+            { $group: { _id: '$orderId', amount: { $max: '$amount' } } },
+            { $group: { _id: null, amount: { $sum: '$amount' } } }
+        ])
     ]);
-    const expired = await RewardTransaction.aggregate([
-        { $match: { userId: profile.userId, type: 'REWARD_EXPIRED', status: 'COMPLETED' } },
-        { $group: { _id: null, amount: { $sum: '$amount' } } }
-    ]);
+    const walletTotals = summarizeRewardWallet({
+        availableBalance,
+        transactionTotals,
+        lifetimeEarned: lifetimeTotals[0]?.amount
+    });
 
     return {
-        balance: profile.rewardPoints?.available || 0,
-        locked: profile.rewardPoints?.locked || 0,
-        lifetimeEarned: profile.rewardPoints?.totalLifetimeEarned || 0,
-        redeemed: redeemed[0]?.amount || 0,
-        expired: expired[0]?.amount || 0,
-        pending: profile.rewardPoints?.locked || 0,
+        ...walletTotals,
         isUnlocked,
         deliveredOrdersCount: eligibleCount, // Frontend expects this for progress bar
         ordersSinceLastRedemption,
@@ -261,7 +290,7 @@ export const processOrderDeliveryRewards = async (orderId) => {
             );
             if (!profile.rewardPoints) profile.rewardPoints = {};
             profile.rewardPoints.locked = Math.max(0, (profile.rewardPoints?.locked || 0) - pointsToEarn);
-            profile.rewardPoints.available = (profile.rewardPoints?.available || 0) + pointsToEarn;
+            profile.rewardPoints.available = await getAvailableLedgerBalance(order.customerId, session);
             profile.rewardPoints.totalLifetimeEarned = (profile.rewardPoints?.totalLifetimeEarned || 0) + pointsToEarn;
             await profile.save({ session });
 
@@ -311,10 +340,8 @@ export const processOrderDeliveryRewards = async (orderId) => {
 // --- 3. CHECK UNLOCK STATUS ---
 export const isRedemptionUnlocked = async (userId) => {
     const profile = await SalonOwnerProfile.findOne({ userId }).select('rewardPoints');
-    if (!profile) return false;
-
     const successfulCount = await getSuccessfulOrderCount(userId);
-    const lastRedemptionCount = profile.rewardPoints?.ordersCountAtLastRedemption || 0;
+    const lastRedemptionCount = profile?.rewardPoints?.ordersCountAtLastRedemption || 0;
 
     // Exactly three successful subsequent orders are required after each redemption.
     const ordersSinceLastRedemption = Math.max(0, successfulCount - lastRedemptionCount);
@@ -338,8 +365,8 @@ export const validateRedemption = async (userId, pointsRequested, orderTotal, pa
         };
     }
 
-    const profile = await SalonOwnerProfile.findOne({ userId });
-    if (!profile || (profile.rewardPoints?.available || 0) < pointsRequested) {
+    const availableBalance = await getAvailableLedgerBalance(userId);
+    if (availableBalance < pointsRequested) {
         return { pointsToRedeem: 0, error: "Insufficient reward balance." };
     }
 
@@ -362,23 +389,18 @@ export const executeRedemption = async (userId, orderId, pointsUsed) => {
                 throw new Error('Redemption for this order has already been reversed.');
             }
 
-            const profile = await SalonOwnerProfile.findOne({ userId }).session(session);
-            if (!profile || (profile.rewardPoints?.available || 0) < pointsUsed) {
+            const profile = await SalonOwnerProfile.findOneAndUpdate(
+                { userId },
+                { $setOnInsert: { userId } },
+                { upsert: true, new: true, setDefaultsOnInsert: true, session }
+            );
+            const availableBalance = await getAvailableLedgerBalance(userId, session);
+            if (availableBalance < pointsUsed) {
                 throw new Error('Insufficient reward balance.');
             }
 
             const currentEligibleCount = await getSuccessfulOrderCount(userId, null, session);
             const previousCount = profile.rewardPoints?.ordersCountAtLastRedemption || 0;
-            const balanceUpdate = await SalonOwnerProfile.updateOne(
-                { userId, 'rewardPoints.available': { $gte: pointsUsed } },
-                {
-                    $inc: { 'rewardPoints.available': -pointsUsed },
-                    $set: { 'rewardPoints.ordersCountAtLastRedemption': currentEligibleCount }
-                },
-                { session }
-            );
-            if (!balanceUpdate.modifiedCount) throw new Error('Insufficient reward balance.');
-
             let remainingToDeduct = pointsUsed;
             const activeLedgers = await RewardLedger.find({
                 userId,
@@ -395,6 +417,10 @@ export const executeRedemption = async (userId, orderId, pointsUsed) => {
                 remainingToDeduct -= deduction;
             }
             if (remainingToDeduct > 0) throw new Error('Reward ledger balance is inconsistent.');
+
+            profile.rewardPoints.available = availableBalance - pointsUsed;
+            profile.rewardPoints.ordersCountAtLastRedemption = currentEligibleCount;
+            await profile.save({ session });
 
             await Order.findByIdAndUpdate(orderId, {
                 'salonRewardPoints.currentOrdersCountAtLastRedemption': currentEligibleCount,
@@ -464,11 +490,6 @@ export const reverseRedemption = async (orderId) => {
             const expiryDate = new Date();
             expiryDate.setMonth(expiryDate.getMonth() + 4);
 
-            await SalonOwnerProfile.findOneAndUpdate(
-                { userId: order.customerId },
-                { $inc: { 'rewardPoints.available': pointsToRefund } },
-                { upsert: true, new: true, setDefaultsOnInsert: true, session }
-            );
             await RewardLedger.create([{
                 userId: order.customerId,
                 orderId: order._id,
@@ -478,6 +499,12 @@ export const reverseRedemption = async (orderId) => {
                 expiresAt: expiryDate,
                 activatedAt: new Date()
             }], { session });
+            const availableBalance = await getAvailableLedgerBalance(order.customerId, session);
+            await SalonOwnerProfile.findOneAndUpdate(
+                { userId: order.customerId },
+                { $set: { 'rewardPoints.available': availableBalance } },
+                { upsert: true, new: true, setDefaultsOnInsert: true, session }
+            );
 
             transaction.status = 'CANCELLED';
             transaction.timeline.push({ status: 'CANCELLED', note: 'Order Cancelled - Points Refunded' });
@@ -531,12 +558,12 @@ export const processExpiredRewards = async () => {
                 const amountToExpire = ledger.pointsRemaining;
                 ledger.pointsRemaining = 0;
                 await ledger.save({ session });
-                const profileUpdate = await SalonOwnerProfile.updateOne(
-                    { userId: ledger.userId, 'rewardPoints.available': { $gte: amountToExpire } },
-                    { $inc: { 'rewardPoints.available': -amountToExpire } },
-                    { session }
+                const availableBalance = await getAvailableLedgerBalance(ledger.userId, session);
+                await SalonOwnerProfile.findOneAndUpdate(
+                    { userId: ledger.userId },
+                    { $set: { 'rewardPoints.available': availableBalance } },
+                    { upsert: true, new: true, setDefaultsOnInsert: true, session }
                 );
-                if (!profileUpdate.modifiedCount) throw new Error('Reward balance is inconsistent during expiry.');
                 await RewardTransaction.create([{
                     userId: ledger.userId,
                     orderId: ledger.orderId,

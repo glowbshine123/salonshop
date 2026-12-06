@@ -8,11 +8,14 @@ const router = express.Router();
 router.use(protect);
 router.use(authorize('ADMIN'));
 
+router.get('/settlements/unsettled', adminController.getUnsettledCommissionSummary);
 router.get('/settlements', adminController.getAllSettlements);
 router.get('/settlements/stats', adminController.getSettlementStats);
 router.post('/settlements', adminController.createManualSettlement);
 router.patch('/settlements/:id', adminController.updateSettlement);
 router.post('/settlements/trigger-auto', adminController.triggerAutoDisbursement);
+router.get('/payouts', adminController.getAllSettlements);
+router.patch('/payouts/:id/status', adminController.updateSettlement);
 
 router.get('/commission-slabs', adminController.getSlabs);
 router.put('/commission-slabs/:id', adminController.updateSlab);

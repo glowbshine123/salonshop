@@ -5,6 +5,16 @@ import Settlement from '../models/Settlement.js';
 import AgentProfile from '../models/AgentProfile.js';
 import razorpay from '../../config/razorpay.js';
 import * as notificationService from './notification.service.js';
+import {
+    canTransitionSettlementStatus,
+    isAutomatedSettlementRetryable,
+    isClosedSettlementMonth,
+    isValidPayoutMethod,
+    isValidSettlementMonth,
+    isValidTransactionId,
+    getPreviousSettlementMonth,
+    roundCurrency
+} from '../utils/settlement.util.js';
 
 /**
  * Processes monthly settlements for agents.
@@ -14,20 +24,18 @@ import * as notificationService from './notification.service.js';
  * @param {string} [manualMonth] - Optional month in YYYY-MM format.
  */
 export const processMonthlySettlement = async (manualMonth = null) => {
-
-
-    // Determine target month (YYYY-MM)
     let targetMonth = manualMonth;
     if (!targetMonth) {
-        const now = new Date();
-        const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-        const year = prevMonthDate.getFullYear();
-        const month = String(prevMonthDate.getMonth() + 1).padStart(2, '0');
-        targetMonth = `${year}-${month}`;
+        targetMonth = getPreviousSettlementMonth();
+    }
+    if (!isValidSettlementMonth(targetMonth)) {
+        throw new Error('Settlement month must use YYYY-MM format.');
+    }
+    if (!isClosedSettlementMonth(targetMonth)) {
+        throw new Error('Only closed months can be settled.');
     }
 
     const agents = await User.find({ role: 'AGENT' });
-
     const results = {
         success: 0,
         failed: 0,
@@ -37,88 +45,92 @@ export const processMonthlySettlement = async (manualMonth = null) => {
 
     for (const agent of agents) {
         try {
-            // 1. Idempotency Check: Skip if settlement already exists for this month
-            const existingSettlement = await Settlement.findOne({
+            const pendingTransactions = await CommissionTransaction.find({
                 agentId: agent._id,
-                month: targetMonth
-            });
+                month: targetMonth,
+                status: 'PENDING'
+            }).select('amount orderId');
 
-            if (existingSettlement && existingSettlement.status !== 'rejected') {
+            if (pendingTransactions.length === 0) {
+                results.skipped++;
+                continue;
+            }
 
+            const amount = roundCurrency(pendingTransactions.reduce((sum, transaction) => sum + transaction.amount, 0));
+            if (!Number.isFinite(amount) || amount <= 0) {
+                results.failed++;
+                continue;
+            }
+            const settlement = await getOrCreateMonthlySettlement(agent._id, targetMonth, pendingTransactions, amount);
+
+            if (!isAutomatedSettlementRetryable(settlement)) {
+                results.skipped++;
+                continue;
+            }
+            if (roundCurrency(settlement.amount) !== amount ||
+                settlement.totalCommissions !== pendingTransactions.length) {
+                console.error(`Settlement ledger mismatch for agent ${agent._id}, month ${targetMonth}.`);
+                results.failed++;
+                continue;
+            }
+
+            const claimedSettlement = await claimMonthlySettlement(settlement, pendingTransactions);
+            if (!claimedSettlement) {
                 results.skipped++;
                 continue;
             }
 
             const agentProfile = await AgentProfile.findOne({ userId: agent._id });
-
-            // 2. Calculate amount from PENDING transactions
-            const pendingTransactions = await CommissionTransaction.find({
-                agentId: agent._id,
-                month: targetMonth,
-                status: 'PENDING'
-            });
-
-            if (pendingTransactions.length === 0) {
-
-                results.skipped++;
+            if (!agentProfile?.fundAccountId || !razorpay.isEnabled) {
+                await recordPayoutRejection(claimedSettlement._id, 'Missing fund account or Razorpay is disabled.');
+                results.failed++;
                 continue;
             }
 
-            const amount = pendingTransactions.reduce((sum, t) => sum + t.amount, 0);
-            const amountInPaise = Math.round(amount * 100);
-
-            // 3. Create or Reuse Settlement record
-            let settlement = existingSettlement;
-            if (!settlement) {
-                settlement = await Settlement.create({
-                    agentId: agent._id,
-                    amount: amount,
-                    month: targetMonth,
-                    status: 'pending',
-                    totalOrders: [...new Set(pendingTransactions.map(t => t.orderId.toString()))].length,
-                    totalCommissions: pendingTransactions.length
+            try {
+                const payoutMode = agentProfile.upiId ? 'UPI' : 'IMPS';
+                const payout = await razorpay.payouts.create({
+                    account_number: process.env.RAZORPAY_X_ACCOUNT_NUMBER,
+                    fund_account_id: agentProfile.fundAccountId,
+                    amount: Math.round(amount * 100),
+                    currency: 'INR',
+                    mode: payoutMode,
+                    purpose: 'payout',
+                    queue_if_low_balance: true,
+                    reference_id: `${claimedSettlement.setid}_${Date.now()}`,
+                    narration: `Monthly commission payout - ${targetMonth}`
                 });
-            } else {
-                // If we are retrying a FAILED one
-                settlement.amount = amount;
-                settlement.status = 'pending';
-                await settlement.save();
-            }
 
-            // 4. Execute Payout
-            if (agentProfile && agentProfile.fundAccountId && razorpay.isEnabled) {
-                try {
-                    const payoutMode = agentProfile.upiId ? 'UPI' : 'IMPS';
-
-                    const payout = await razorpay.payouts.create({
-                        account_number: process.env.RAZORPAY_X_ACCOUNT_NUMBER,
-                        fund_account_id: agentProfile.fundAccountId,
-                        amount: amountInPaise,
-                        currency: "INR",
-                        mode: payoutMode,
-                        purpose: "payout",
-                        queue_if_low_balance: true,
-                        reference_id: `settlement_${agent._id}_${targetMonth}`,
-                        narration: `Monthly commission payout - ${targetMonth}`,
-                    });
-
-                    settlement.razorpayPayoutId = payout.id;
-                    settlement.status = 'processing';
-                    await settlement.save();
-
-                    results.success++;
-                    results.totalAmount += amount;
-
-                } catch (payoutError) {
-                    console.error(`Razorpay Payout Failed for agent ${agent._id}:`, payoutError);
-                    settlement.status = 'rejected';
-                    await settlement.save();
-                    results.failed++;
+                if (!payout?.id) throw new Error('Payout provider did not return a payout identifier.');
+                const payoutLink = await Settlement.updateOne(
+                    {
+                        _id: claimedSettlement._id,
+                        status: 'processing',
+                        $or: [{ razorpayPayoutId: { $exists: false } }, { razorpayPayoutId: null }]
+                    },
+                    {
+                        $set: { razorpayPayoutId: payout.id },
+                        $push: {
+                            statusHistory: {
+                                status: 'processing',
+                                source: 'system',
+                                note: 'Payout accepted by provider; awaiting webhook confirmation.'
+                            }
+                        }
+                    },
+                    { runValidators: true }
+                );
+                if (!payoutLink.modifiedCount) {
+                    throw new Error('Could not link the provider payout; settlement requires reconciliation.');
                 }
-            } else {
-                console.warn(`Skipping payout for agent ${agent._id}: Missing Fund Account or Razorpay disabled.`);
-                settlement.status = 'rejected';
-                await settlement.save();
+                results.success++;
+                results.totalAmount += amount;
+            } catch (payoutError) {
+                console.error(`Razorpay payout outcome requires reconciliation for agent ${agent._id}.`);
+                await recordPayoutFailure(
+                    claimedSettlement._id,
+                    'Payout request outcome requires provider reconciliation; automatic retry is disabled.'
+                );
                 results.failed++;
             }
         } catch (error) {
@@ -127,9 +139,6 @@ export const processMonthlySettlement = async (manualMonth = null) => {
         }
     }
 
-
-
-    // Notify Admin
     await notificationService.notifyAdmins({
         title: 'Payout Batch Completed',
         description: `Batch for ${targetMonth} completed. Success: ${results.success}, Failed: ${results.failed}, Skipped: ${results.skipped}. Total: ₹${results.totalAmount}`,
@@ -140,40 +149,316 @@ export const processMonthlySettlement = async (manualMonth = null) => {
     return results;
 };
 
-/**
- * Creates a manual settlement record.
- */
-export const createManualSettlement = async (data) => {
-    const { agentId, amount, month, payoutMethod, transactionId, notes, status } = data;
+async function claimMonthlySettlement(settlement, pendingTransactions) {
     const session = await mongoose.startSession();
-    let settlement;
+    let claimedSettlement;
     try {
         await session.withTransaction(async () => {
-            [settlement] = await Settlement.create([{
-                agentId,
-                amount,
-                month,
-                payoutMethod,
-                transactionId,
-                notes,
-                status,
-                settledAt: status === 'paid' ? new Date() : null
-            }], { session });
-
-            if (status === 'paid') {
-                await applySettlementAccounting(agentId, true, month, false, session);
+            const retryingRejectedSettlement = settlement.status === 'rejected';
+            const claimUpdate = {
+                $set: { status: 'processing' },
+                $push: {
+                    statusHistory: {
+                        status: 'processing',
+                        source: 'system',
+                        note: retryingRejectedSettlement
+                            ? `Automated payout retry claimed after rejection${settlement.razorpayPayoutId ? ` of provider payout ${settlement.razorpayPayoutId}` : ''}.`
+                            : 'Automated payout request claimed.'
+                    }
+                }
+            };
+            if (retryingRejectedSettlement) {
+                claimUpdate.$unset = { razorpayPayoutId: 1 };
             }
+            claimedSettlement = await Settlement.findOneAndUpdate(
+                { _id: settlement._id, status: settlement.status },
+                claimUpdate,
+                { new: true, runValidators: true, session }
+            );
+            if (!claimedSettlement) return;
+
+            const result = await CommissionTransaction.updateMany(
+                {
+                    _id: { $in: pendingTransactions.map((transaction) => transaction._id) },
+                    status: 'PENDING'
+                },
+                { $set: { status: 'PROCESSING' } },
+                { session }
+            );
+            if (result.modifiedCount !== pendingTransactions.length) {
+                throw new Error('Pending commission ledger changed while claiming settlement.');
+            }
+        });
+        return claimedSettlement;
+    } finally {
+        await session.endSession();
+    }
+}
+
+async function getOrCreateMonthlySettlement(agentId, month, pendingTransactions, amount) {
+    const settlementId = new mongoose.Types.ObjectId();
+    const setid = `SET-${settlementId.toString().slice(-8).toUpperCase()}`;
+    const totalOrders = new Set(pendingTransactions.map((transaction) => transaction.orderId.toString())).size;
+    try {
+        return await Settlement.findOneAndUpdate(
+            { agentId, month },
+            {
+                $setOnInsert: {
+                    _id: settlementId,
+                    setid,
+                    agentId,
+                    month,
+                    amount,
+                    status: 'pending',
+                    totalOrders,
+                    totalCommissions: pendingTransactions.length,
+                    statusHistory: [{
+                        status: 'pending',
+                        source: 'system',
+                        note: 'Monthly settlement created from pending commission ledger.'
+                    }]
+                }
+            },
+            { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true }
+        );
+    } catch (error) {
+        if (error.code !== 11000) throw error;
+        const existingSettlement = await Settlement.findOne({ agentId, month });
+        if (!existingSettlement) throw error;
+        return existingSettlement;
+    }
+}
+
+async function recordPayoutFailure(settlementId, note) {
+    await Settlement.updateOne(
+        { _id: settlementId, status: 'processing' },
+        {
+            $set: { notes: note },
+            $push: {
+                statusHistory: {
+                    status: 'processing',
+                    source: 'system',
+                    note
+                }
+            }
+        }
+    );
+}
+
+async function recordPayoutRejection(settlementId, note) {
+    const session = await mongoose.startSession();
+    try {
+        await session.withTransaction(async () => {
+            const settlement = await Settlement.findOneAndUpdate(
+                { _id: settlementId, status: 'processing' },
+                {
+                    $set: { status: 'rejected', notes: note },
+                    $push: {
+                        statusHistory: {
+                            status: 'rejected',
+                            source: 'system',
+                            note
+                        }
+                    }
+                },
+                { new: true, session }
+            );
+            if (!settlement) return;
+            await applySettlementAccounting(settlement.agentId, 'released', settlement.month, session);
         });
     } finally {
         await session.endSession();
     }
-    return settlement;
+}
+
+export const getUnsettledCommissionSummary = async (agentId, month = getPreviousSettlementMonth()) => {
+    if (!mongoose.isValidObjectId(agentId)) throw new Error('A valid agent ID is required.');
+    if (!isValidSettlementMonth(month)) throw new Error('Settlement month must use YYYY-MM format.');
+    if (!isClosedSettlementMonth(month)) throw new Error('Only closed months can be settled.');
+
+    const agent = await User.findOne({ _id: agentId, role: 'AGENT' }).select('_id').lean();
+    if (!agent) throw new Error('Agent not found.');
+
+    const [summary] = await CommissionTransaction.aggregate([
+        { $match: { agentId: new mongoose.Types.ObjectId(agentId), month, status: 'PENDING' } },
+        {
+            $group: {
+                _id: null,
+                amount: { $sum: '$amount' },
+                totalCommissions: { $sum: 1 },
+                orderIds: { $addToSet: '$orderId' }
+            }
+        },
+        {
+            $project: {
+                amount: 1,
+                totalCommissions: 1,
+                totalOrders: { $size: '$orderIds' }
+            }
+        }
+    ]);
+    const settlement = await Settlement.findOne({ agentId, month }).select(
+        'amount totalCommissions totalOrders status'
+    ).lean();
+    const amount = roundCurrency(summary?.amount || 0);
+    const totalCommissions = summary?.totalCommissions || 0;
+    const totalOrders = summary?.totalOrders || 0;
+    const hasConflictingSettlement = settlement && (
+        ['paid', 'processing'].includes(settlement.status) ||
+        roundCurrency(settlement.amount) !== amount ||
+        settlement.totalCommissions !== totalCommissions ||
+        settlement.totalOrders !== totalOrders
+    );
+
+    return {
+        agentId: agent._id,
+        month,
+        amount,
+        totalCommissions,
+        totalOrders,
+        canSettle: amount > 0 && !hasConflictingSettlement,
+        settlementStatus: settlement?.status || null
+    };
+};
+
+/**
+ * Creates a manual settlement record.
+ */
+export const createManualSettlement = async (data, adminId) => {
+    const {
+        agentId,
+        month,
+        payoutMethod,
+        transactionId: rawTransactionId,
+        notes = '',
+        paymentVerified
+    } = data;
+    const transactionId = typeof rawTransactionId === 'string' ? rawTransactionId.trim() : '';
+
+    if (!mongoose.isValidObjectId(agentId)) throw new Error('A valid agent ID is required.');
+    if (!isValidSettlementMonth(month)) throw new Error('Settlement month must use YYYY-MM format.');
+    if (!isClosedSettlementMonth(month)) throw new Error('Only closed months can be settled.');
+    if (!isValidPayoutMethod(payoutMethod)) throw new Error('Unsupported payout method.');
+    if (!isValidTransactionId(transactionId)) throw new Error('A valid payment transaction ID is required.');
+    if (paymentVerified !== true) throw new Error('Confirm that the external payment was independently verified.');
+    if (typeof notes !== 'string' || notes.length > 1000) throw new Error('Notes must be 1000 characters or fewer.');
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const session = await mongoose.startSession();
+        let settlement;
+        try {
+            await session.withTransaction(async () => {
+                const agent = await User.findOne({ _id: agentId, role: 'AGENT' }).session(session);
+                if (!agent) throw new Error('Agent not found.');
+
+                settlement = await Settlement.findOne({ agentId, month }).session(session);
+                if (settlement?.status === 'paid') {
+                    if (settlement.transactionId === transactionId) return;
+                    throw new Error('This monthly settlement has already been paid.');
+                }
+                const duplicateReference = await Settlement.findOne({ transactionId }).session(session);
+                if (duplicateReference && duplicateReference._id.toString() !== settlement?._id.toString()) {
+                    throw new Error('This transaction ID is already recorded on another settlement.');
+                }
+
+                const pendingTransactions = await CommissionTransaction.find({
+                    agentId,
+                    month,
+                    status: 'PENDING'
+                }).select('amount orderId').session(session);
+                if (pendingTransactions.length === 0) {
+                    throw new Error('No unsettled commissions exist for this agent and month.');
+                }
+
+                const amount = roundCurrency(
+                    pendingTransactions.reduce((sum, transaction) => sum + transaction.amount, 0)
+                );
+                if (!Number.isFinite(amount) || amount <= 0) {
+                    throw new Error('Pending commission total must be greater than zero.');
+                }
+                const totalOrders = new Set(
+                    pendingTransactions.map((transaction) => transaction.orderId.toString())
+                ).size;
+
+                if (settlement?.status === 'processing') {
+                    throw new Error('A provider payout is already processing for this settlement.');
+                }
+
+                if (!settlement) {
+                    const settlementId = new mongoose.Types.ObjectId();
+                    const setid = `SET-${settlementId.toString().slice(-8).toUpperCase()}`;
+                    settlement = await Settlement.findOneAndUpdate(
+                        { agentId, month },
+                        {
+                            $setOnInsert: {
+                                _id: settlementId,
+                                setid,
+                                agentId,
+                                month,
+                                amount,
+                                totalOrders,
+                                totalCommissions: pendingTransactions.length,
+                                status: 'pending',
+                                statusHistory: [{
+                                    status: 'pending',
+                                    source: 'manual',
+                                    actorId: adminId,
+                                    note: 'Manual settlement prepared from pending commission ledger.'
+                                }]
+                            }
+                        },
+                        { session, upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true }
+                    );
+                }
+
+                if (roundCurrency(settlement.amount) !== amount ||
+                    settlement.totalCommissions !== pendingTransactions.length ||
+                    settlement.totalOrders !== totalOrders) {
+                    throw new Error('The pending commission ledger differs from the existing settlement; reconcile before paying.');
+                }
+                if (!canTransitionSettlementStatus(settlement.status, 'paid', {
+                    source: 'manual',
+                    paymentVerified,
+                    transactionId,
+                    payoutMethod
+                })) {
+                    throw new Error(`Settlement cannot be manually marked paid from ${settlement.status}.`);
+                }
+
+                settlement.payoutMethod = payoutMethod;
+                settlement.transactionId = transactionId;
+                settlement.notes = notes.trim();
+                settlement.status = 'paid';
+                settlement.settledAt = new Date();
+                settlement.paymentVerifiedBy = adminId;
+                settlement.paymentVerifiedAt = new Date();
+                settlement.statusHistory.push({
+                    status: 'paid',
+                    source: 'manual',
+                    actorId: adminId,
+                    transactionId,
+                    note: notes.trim() || 'Manual payment verified by admin.'
+                });
+                await settlement.save({ session });
+
+                await applySettlementAccounting(agentId, 'paid', month, session);
+            });
+            return settlement;
+        } catch (error) {
+            if (error.code === 11000 && attempt === 0) continue;
+            throw error;
+        } finally {
+            await session.endSession();
+        }
+    }
+
+    throw new Error('Could not safely create or reuse this monthly settlement.');
 };
 
 /**
  * Updates an existing settlement record and handles accounting if status changes to 'paid'.
  */
-export const updateSettlementStatus = async (settlementId, updateData) => {
+export const updateSettlementStatus = async (settlementId, updateData, context = {}) => {
     const session = await mongoose.startSession();
     let updatedSettlement;
     try {
@@ -183,27 +468,63 @@ export const updateSettlementStatus = async (settlementId, updateData) => {
 
             const previousStatus = settlement.status;
             const newStatus = updateData.status;
-            if (!['pending', 'processing', 'paid', 'rejected', 'cancelled'].includes(newStatus)) {
-                throw new Error('Invalid settlement status.');
+            const source = context.source || 'admin';
+            const transactionId = typeof updateData.transactionId === 'string'
+                ? updateData.transactionId.trim()
+                : settlement.transactionId;
+            const payoutMethod = updateData.payoutMethod || settlement.payoutMethod;
+            const isAllowed = canTransitionSettlementStatus(previousStatus, newStatus, {
+                source,
+                event: context.event,
+                hasRazorpayPayoutId: Boolean(settlement.razorpayPayoutId),
+                paymentVerified: updateData.paymentVerified,
+                transactionId,
+                payoutMethod
+            });
+            if (!isAllowed) {
+                throw new Error(`Settlement cannot transition from ${previousStatus} to ${newStatus}.`);
+            }
+
+            if (source === 'admin' && Object.keys(updateData).some((key) => (
+                !['status', 'transactionId', 'payoutMethod', 'notes', 'paymentVerified'].includes(key)
+            ))) {
+                throw new Error('Unsupported settlement update.');
+            }
+            if (previousStatus === newStatus) {
+                updatedSettlement = settlement;
+                return;
             }
 
             settlement.status = newStatus;
-            if (newStatus === 'paid' && previousStatus !== 'paid') {
+            if (newStatus === 'paid') {
                 settlement.settledAt = new Date();
-            } else if (newStatus !== 'paid' && previousStatus === 'paid') {
+                if (source === 'admin') {
+                    settlement.transactionId = transactionId;
+                    settlement.payoutMethod = payoutMethod;
+                    settlement.paymentVerifiedBy = context.adminId;
+                    settlement.paymentVerifiedAt = new Date();
+                }
+            } else if (newStatus === 'rejected' && previousStatus === 'paid') {
                 settlement.settledAt = null;
             }
+            if (typeof updateData.notes === 'string') settlement.notes = updateData.notes.trim();
+            settlement.statusHistory.push({
+                status: newStatus,
+                source,
+                actorId: source === 'admin' ? context.adminId : undefined,
+                transactionId: source === 'admin' ? transactionId : undefined,
+                note: updateData.notes || context.event || `Settlement status changed to ${newStatus}.`
+            });
 
             await settlement.save({ session });
 
-            if (newStatus === 'paid' || previousStatus === 'paid') {
-                await applySettlementAccounting(
-                    settlement.agentId,
-                    newStatus === 'paid' && previousStatus !== 'paid',
-                    settlement.month,
-                    previousStatus === 'paid' && newStatus !== 'paid',
-                    session
-                );
+            if (newStatus === 'paid') {
+                const commissionStatus = source === 'razorpay-webhook' ? 'PROCESSING' : 'PENDING';
+                await applySettlementAccounting(settlement.agentId, 'paid', settlement.month, session, commissionStatus);
+            } else if (previousStatus === 'paid' && newStatus === 'rejected') {
+                await applySettlementAccounting(settlement.agentId, 'reversed', settlement.month, session);
+            } else if (source === 'razorpay-webhook' && previousStatus === 'processing' && newStatus === 'rejected') {
+                await applySettlementAccounting(settlement.agentId, 'released', settlement.month, session);
             }
             updatedSettlement = settlement;
         });
@@ -216,33 +537,54 @@ export const updateSettlementStatus = async (settlementId, updateData) => {
 /**
  * Internal accounting helper for paid settlements.
  */
-async function applySettlementAccounting(agentId, isMarkingAsPaid = true, month, isRevertingPaid = false, session = null) {
+async function applySettlementAccounting(agentId, action, month, session, commissionStatus = 'PENDING') {
+    if (action === 'paid') {
+        const pendingTransactions = await CommissionTransaction.find({
+            agentId,
+            month,
+            status: commissionStatus
+        }).select('amount').session(session);
+        const pendingAmount = roundCurrency(
+            pendingTransactions.reduce((sum, transaction) => sum + transaction.amount, 0)
+        );
+        if (pendingTransactions.length === 0 || !Number.isFinite(pendingAmount)) {
+            throw new Error('No pending commission ledger entries are available to settle.');
+        }
+        const settlement = await Settlement.findOne({ agentId, month, status: 'paid' }).session(session);
+        if (!settlement || roundCurrency(settlement.amount) !== pendingAmount) {
+            throw new Error('Settlement amount does not match the pending commission ledger.');
+        }
+        await CommissionTransaction.updateMany(
+            { agentId, month, status: commissionStatus },
+            { $set: { status: 'SETTLED' } },
+            { session }
+        );
+    } else if (action === 'reversed') {
+        await CommissionTransaction.updateMany(
+            { agentId, month, status: 'SETTLED' },
+            { $set: { status: 'PENDING' } },
+            { session }
+        );
+    } else if (action === 'released') {
+        await CommissionTransaction.updateMany(
+            { agentId, month, status: 'PROCESSING' },
+            { $set: { status: 'PENDING' } },
+            { session }
+        );
+    }
+
     const agentProfileQuery = AgentProfile.findOne({ userId: agentId });
-    if (session) agentProfileQuery.session(session);
+    agentProfileQuery.session(session);
     const agentProfile = await agentProfileQuery;
     if (agentProfile) {
-        // Recalculate lifetime total earnings from all PAID settlements
         const paidSettlementsQuery = Settlement.find({ agentId, status: 'paid' });
-        if (session) paidSettlementsQuery.session(session);
+        paidSettlementsQuery.session(session);
         const paidSettlements = await paidSettlementsQuery;
         const totalLifetimeSettled = paidSettlements.reduce((sum, s) => sum + s.amount, 0);
 
         agentProfile.totalEarnings = totalLifetimeSettled;
 
-        if (isMarkingAsPaid) {
-            agentProfile.lastSettlementDate = new Date();
-            await CommissionTransaction.updateMany(
-                { agentId, month, status: 'PENDING' },
-                { $set: { status: 'SETTLED' } },
-                session ? { session } : undefined
-            );
-        } else if (isRevertingPaid) {
-            await CommissionTransaction.updateMany(
-                { agentId, month, status: 'SETTLED' },
-                { $set: { status: 'PENDING' } },
-                session ? { session } : undefined
-            );
-        }
+        if (action === 'paid') agentProfile.lastSettlementDate = new Date();
 
         const now = new Date();
         const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -250,9 +592,9 @@ async function applySettlementAccounting(agentId, isMarkingAsPaid = true, month,
             { $match: { agentId, month: currentMonth, status: 'PENDING' } },
             { $group: { _id: null, amount: { $sum: '$amount' } } }
         ]);
-        if (session) currentMonthPendingQuery.session(session);
+        currentMonthPendingQuery.session(session);
         const currentMonthPending = await currentMonthPendingQuery;
         agentProfile.currentMonthEarnings = currentMonthPending[0]?.amount || 0;
-        await agentProfile.save(session ? { session } : undefined);
+        await agentProfile.save({ session });
     }
 }

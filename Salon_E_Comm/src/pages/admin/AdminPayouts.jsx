@@ -109,6 +109,10 @@ export default function AdminPayouts() {
     }, [fetchStats]);
 
     const handleStatusUpdate = async (settlementId, newStatus) => {
+        if (newStatus === 'paid') {
+            toast.error('Use the verified manual clearance form to record a completed payout.');
+            return;
+        }
         setUpdatingStatusId(settlementId);
         try {
             await adminAPI.updateSettlement(settlementId, { status: newStatus });
@@ -277,6 +281,14 @@ export default function AdminPayouts() {
                                                             {settlement.agentId?.email}
                                                         </span>
                                                     </div>
+                                                    <button
+                                                        type="button"
+                                                        aria-label={`View settlement for ${settlement.agentId?.firstName || 'agent'}`}
+                                                        onClick={() => setSelectedSettlement(settlement)}
+                                                        className="ml-auto rounded-full p-2 text-neutral-300 transition-colors hover:bg-primary/10 hover:text-primary"
+                                                    >
+                                                        <ArrowRightCircle size={18} />
+                                                    </button>
                                                 </div>
                                             </td>
                                             <td className="px-8 py-6">
@@ -289,9 +301,9 @@ export default function AdminPayouts() {
                                                     <span className="text-[10px] font-black text-neutral-500 uppercase tracking-widest">
                                                         {settlement.month}
                                                     </span>
-                                                    {settlement.transactionId && (
+                                                    {(settlement.transactionId || settlement.razorpayPayoutId) && (
                                                         <span className="text-[9px] font-bold text-primary uppercase tracking-widest mt-1">
-                                                            ID: {settlement.transactionId.slice(-12).toUpperCase()}
+                                                            ID: {(settlement.transactionId || settlement.razorpayPayoutId).slice(-12).toUpperCase()}
                                                         </span>
                                                     )}
                                                 </div>
@@ -300,27 +312,37 @@ export default function AdminPayouts() {
                                                 {settlement.payoutMethod || 'razorpay'}
                                             </td>
                                             <td className="px-8 py-6">
-                                                <Select
-                                                    disabled={updatingStatusId === settlement._id}
-                                                    value={settlement.status}
-                                                    onValueChange={(v) => handleStatusUpdate(settlement._id, v)}
-                                                >
-                                                    <SelectTrigger className={cn(
-                                                        "w-36 h-10 rounded-md text-[10px] font-black uppercase tracking-widest border ring-1 ring-inset shadow-sm",
-                                                        settlement.status === 'paid' ? 'bg-primary/10 text-primary border-primary-muted ring-primary/10' :
-                                                            settlement.status === 'pending' ? 'bg-amber-50 text-amber-700 border-amber-100 ring-amber-600/10' :
-                                                                'bg-neutral-50 text-neutral-700 border-neutral-100 ring-neutral-900/10'
+                                                {settlement.status === 'pending' ? (
+                                                    <Select
+                                                        disabled={updatingStatusId === settlement._id}
+                                                        value={settlement.status}
+                                                        onValueChange={(v) => handleStatusUpdate(settlement._id, v)}
+                                                    >
+                                                        <SelectTrigger className="w-36 h-10 rounded-md text-[10px] font-black uppercase tracking-widest border ring-1 ring-inset shadow-sm bg-amber-50 text-amber-700 border-amber-100 ring-amber-600/10">
+                                                            <SelectValue />
+                                                        </SelectTrigger>
+                                                        <SelectContent className="bg-white border-neutral-100 rounded-md shadow-xl">
+                                                            {[
+                                                                { label: 'Pending', value: 'pending' },
+                                                                { label: 'Rejected', value: 'rejected' },
+                                                                { label: 'Cancelled', value: 'cancelled' }
+                                                            ].map(opt => (
+                                                                <SelectItem key={opt.value} value={opt.value} className="text-[10px] font-black uppercase tracking-widest cursor-pointer">
+                                                                    {opt.label}
+                                                                </SelectItem>
+                                                            ))}
+                                                        </SelectContent>
+                                                    </Select>
+                                                ) : (
+                                                    <span className={cn(
+                                                        "inline-flex h-10 min-w-36 items-center justify-center rounded-md border px-3 text-[10px] font-black uppercase tracking-widest",
+                                                        settlement.status === 'paid' ? 'bg-primary/10 text-primary border-primary-muted' :
+                                                            settlement.status === 'processing' ? 'bg-blue-50 text-blue-700 border-blue-100' :
+                                                                'bg-neutral-50 text-neutral-700 border-neutral-100'
                                                     )}>
-                                                        <SelectValue />
-                                                    </SelectTrigger>
-                                                    <SelectContent className="bg-white border-neutral-100 rounded-md shadow-xl">
-                                                        {statusOptions.filter(opt => opt.value !== 'all').map(opt => (
-                                                            <SelectItem key={opt.value} value={opt.value} className="text-[10px] font-black uppercase tracking-widest cursor-pointer">
-                                                                {opt.label}
-                                                            </SelectItem>
-                                                        ))}
-                                                    </SelectContent>
-                                                </Select>
+                                                        {settlement.status}
+                                                    </span>
+                                                )}
                                             </td>
                                             <td className="px-8 py-6 text-right">
                                                 <div className="flex flex-col items-end">
@@ -438,6 +460,23 @@ export default function AdminPayouts() {
 
                                     <div className="flex items-center justify-between p-4 bg-neutral-50 rounded-md border border-neutral-100">
                                         <div className="flex items-center gap-3">
+                                            <History size={18} className="text-neutral-400" />
+                                            <span className="text-xs font-black text-neutral-600 uppercase tracking-tight">Payment Reference</span>
+                                        </div>
+                                        <span className="max-w-[55%] truncate text-xs font-black text-neutral-900 uppercase tracking-tight">
+                                            {selectedSettlement.transactionId || selectedSettlement.razorpayPayoutId || 'Awaiting payment reference'}
+                                        </span>
+                                    </div>
+
+                                    <div className="flex items-center justify-between gap-4 p-4 bg-neutral-50 rounded-md border border-neutral-100">
+                                        <span className="shrink-0 text-xs font-black text-neutral-600 uppercase tracking-tight">Internal Notes</span>
+                                        <span className="text-right text-xs font-bold text-neutral-900">
+                                            {selectedSettlement.notes || '—'}
+                                        </span>
+                                    </div>
+
+                                    <div className="flex items-center justify-between p-4 bg-neutral-50 rounded-md border border-neutral-100">
+                                        <div className="flex items-center gap-3">
                                             <Package size={18} className="text-neutral-400" />
                                             <span className="text-xs font-black text-neutral-600 uppercase tracking-tight">Orders Audit Count</span>
                                         </div>
@@ -473,9 +512,9 @@ export default function AdminPayouts() {
                                         </div>
                                         <span className={cn(
                                             "text-[10px] font-black uppercase tracking-widest px-3 py-1 rounded-lg",
-                                            selectedSettlement.status === 'SUCCESS' ? "bg-primary text-white" :
-                                                selectedSettlement.status === 'PROCESSING' ? "bg-blue-500 text-white" :
-                                                    selectedSettlement.status === 'FAILED' ? "bg-red-500 text-white" :
+                                            selectedSettlement.status === 'paid' ? "bg-primary text-white" :
+                                                selectedSettlement.status === 'processing' ? "bg-blue-500 text-white" :
+                                                    ['rejected', 'cancelled'].includes(selectedSettlement.status) ? "bg-red-500 text-white" :
                                                         "bg-neutral-400 text-white"
                                         )}>
                                             {selectedSettlement.status}
