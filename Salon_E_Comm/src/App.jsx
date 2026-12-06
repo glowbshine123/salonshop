@@ -48,7 +48,14 @@ const App = () => {
                     <Route path="/" element={<HomePage />} />
                     <Route path="/products/:id" element={<ProductDetailPage />} />
                     <Route path="/products" element={<ProductsPage />} />
-                    <Route path="/cart" element={<CartPage />} />
+                    <Route
+                      path="/cart"
+                      element={
+                        <ProtectedRoute roles={['SALON_OWNER']}>
+                          <CartPage />
+                        </ProtectedRoute>
+                      }
+                    />
                     <Route path="/faq" element={<FAQPage />} />
                     <Route path="/reward-policy" element={<RewardPolicyPage />} />
                     <Route path="/terms" element={<TermsPage />} />
@@ -69,7 +76,7 @@ const App = () => {
                     <Route
                       path="/my-orders"
                       element={
-                        <ProtectedRoute roles={['SALON_OWNER', 'AGENT', 'ADMIN']}>
+                        <ProtectedRoute roles={['SALON_OWNER']}>
                           <MyOrdersPage />
                         </ProtectedRoute>
                       }

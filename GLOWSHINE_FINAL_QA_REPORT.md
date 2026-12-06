@@ -207,3 +207,36 @@ The implementation must not be reported as fully verified until:
 - **Production data unchanged:** No database, order, reward, commission, slider, or user data was modified.
 - **No destructive operations performed:** No reset, seed, migration, truncate, delete, or rollback was executed.
 - **No unapproved production transactions created:** No live customer order, payment, refund, or reward transaction was created.
+
+## 14. Deployment and 2026-12-06 verification update
+
+### GitHub
+
+- **PASSED:** Repository is reachable and `main` contains the latest implementation commit.
+- The live repository is configured for the `glowbshine123/salonshop` repository.
+- No GitHub Actions workflows are configured.
+
+### Backend on Render
+
+- **PASSED:** `https://api.glowbshine.com/api/v1/health` is reachable and identifies the Render origin.
+- **PASSED:** Public settings, products, categories, and stats endpoints are reachable.
+- **FAILED:** `GET /api/v1/settings/sliders` still returned HTTP 404 on the live backend.
+- **BLOCKED:** Render dashboard/build logs could not be inspected because browser authentication did not load in the available session.
+- This indicates the latest backend commit has not yet been deployed or the service is connected to another branch/build.
+
+### Frontend on Vercel
+
+- **PASSED:** `https://www.glowbshine.com/` and public SPA routes return successfully.
+- **FAILED/BLOCKED:** The inspected live bundle did not contain the latest Homepage Slider, Order Success, or reward UI strings.
+- **BLOCKED:** Vercel dashboard/build logs could not be inspected because browser authentication did not load in the available session.
+- This indicates the latest frontend commit has not yet been deployed or the wrong project branch/root directory is configured.
+
+### Confirmed code fixes added after the previous push
+
+- Admin and Agent cart routes are now server-authorized for `SALON_OWNER` only.
+- Frontend cart, checkout, my-orders, and order-success routes are restricted to customers.
+- Header and mobile navigation no longer show customer ordering controls to Admin or Agent.
+- Production API fallback now uses `https://api.glowbshine.com/api/v1` instead of a frontend-relative `/api/v1` route.
+- Socket fallback now uses the production backend in production deployments.
+- Production database startup now requires `MONGO_URI`.
+- Added role and commission validation tests.

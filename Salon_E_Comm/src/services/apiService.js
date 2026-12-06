@@ -10,8 +10,8 @@ const getBaseURL = () => {
         return 'http://localhost:5000/api/v1';
     }
 
-    // Fallback for production if env var is missing
-    return '/api/v1';
+    // Production fallback for deployments where VITE_API_BASE_URL is not injected.
+    return 'https://api.glowbshine.com/api/v1';
 };
 
 const API_BASE_URL = getBaseURL();

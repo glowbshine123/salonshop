@@ -15,6 +15,13 @@ export const CartProvider = ({ children }) => {
     const [cart, setCart] = useState({ items: [], totalItems: 0, totalPrice: 0 });
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
+    const getLoggedInRole = () => {
+        try {
+            return JSON.parse(localStorage.getItem('user') || '{}')?.role?.toUpperCase();
+        } catch {
+            return null;
+        }
+    };
 
     const fetchCart = async () => {
         const token = localStorage.getItem('token');
@@ -22,6 +29,11 @@ export const CartProvider = ({ children }) => {
         if (!token) {
             const guestCart = JSON.parse(localStorage.getItem('salon_guest_cart') || '{"items":[], "totalItems":0, "totalPrice":0}');
             setCart(guestCart);
+            return;
+        }
+        if (getLoggedInRole() !== 'SALON_OWNER') {
+            setCart({ items: [], totalItems: 0, totalPrice: 0 });
+            localStorage.removeItem('salon_guest_cart');
             return;
         }
 
@@ -53,6 +65,9 @@ export const CartProvider = ({ children }) => {
 
     const addToCart = async (productId, quantity = 1, productDetails = null) => {
         const token = localStorage.getItem('token');
+        if (token && getLoggedInRole() !== 'SALON_OWNER') {
+            throw new Error('Only customer accounts can place orders.');
+        }
         if (token) {
             try {
                 const res = await cartAPI.add(productId, quantity);

@@ -50,7 +50,7 @@ export default function Header() {
       title: "My Orders",
       icon: <Package size={18} />,
       url: "/my-orders",
-      show: true
+      show: user?.role === 'SALON_OWNER'
     },
     {
       title: "My Rewards",
@@ -154,14 +154,14 @@ export default function Header() {
               </button>
 
               {/* Cart Icon */}
-              <Link to="/cart" className="relative p-2 text-foreground-secondary hover:bg-secondary rounded-md transition-colors group">
+              {(!user || user.role === 'SALON_OWNER') && <Link to="/cart" className="relative p-2 text-foreground-secondary hover:bg-secondary rounded-md transition-colors group">
                 <ShoppingCart size={24} />
                 {totalItems > 0 && (
                   <span className="absolute top-1 right-1 bg-primary text-white text-[10px] w-4.5 h-4.5 flex items-center justify-center rounded-full font-bold border-2 border-background">
                     {totalItems}
                   </span>
                 )}
-              </Link>
+              </Link>}
 
               {/* Profile Dropdown (Desktop Only) */}
               <div className="hidden md:block">

@@ -91,6 +91,14 @@ export default function SliderSettings() {
                                 onChange={e => setSliders(items => items.map(item => item.id === slider.id ? { ...item, alt: e.target.value } : item))}
                                 className="w-full border rounded px-2 py-1 text-sm"
                             />
+                            <label className="flex items-center gap-2 text-xs font-bold">
+                                <input
+                                    type="checkbox"
+                                    checked={slider.enabled !== false}
+                                    onChange={e => setSliders(items => items.map(item => item.id === slider.id ? { ...item, enabled: e.target.checked } : item))}
+                                />
+                                Enabled
+                            </label>
                             <div className="flex items-center justify-between">
                                 <button
                                     onClick={async () => {

@@ -60,7 +60,7 @@ export const deleteSlab = async (id) => {
     return slab;
 };
 
-const validateAndNormalizeSlab = (slabData) => {
+export const validateAndNormalizeSlab = (slabData) => {
     const minAmount = slabData.minAmount === '' || slabData.minAmount == null ? null : Number(slabData.minAmount);
     const maxAmount = slabData.maxAmount === '' || slabData.maxAmount == null ? null : Number(slabData.maxAmount);
     const commissionPercentage = Number(slabData.commissionPercentage);

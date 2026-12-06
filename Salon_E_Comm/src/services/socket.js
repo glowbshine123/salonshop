@@ -9,6 +9,9 @@ const getSocketURL = () => {
         return apiURL.replace('/api/v1', '');
     }
 
+    if (typeof window !== 'undefined' && window.location.hostname !== 'localhost') {
+        return 'https://api.glowbshine.com';
+    }
     return 'http://localhost:5000';
 };
 

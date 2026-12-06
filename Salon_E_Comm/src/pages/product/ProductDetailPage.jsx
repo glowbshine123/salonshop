@@ -115,6 +115,10 @@ export default function ProductDetailPage() {
       navigate("/auth/signin");
       return;
     }
+    if (user.role !== 'SALON_OWNER') {
+      toast.error("Only customer accounts can place orders");
+      return;
+    }
     if (product.status === 'EXPIRED') {
       toast.error("This product has expired and cannot be purchased.");
       return;
@@ -261,6 +265,8 @@ export default function ProductDetailPage() {
                 </div>
 
                 <div className="flex flex-col sm:flex-row items-center gap-6">
+                  {user?.role === 'SALON_OWNER' ? (
+                  <>
                   <div className="flex items-center gap-1 bg-neutral-50 rounded-lg p-1 border border-neutral-100 shadow-sm">
                     <button
                       onClick={() => setQuantity(prev => Math.max(1, prev - 1))}
@@ -292,6 +298,12 @@ export default function ProductDetailPage() {
                     {addingToCart ? <Loader2 className="animate-spin mr-3" size={18} /> : <ShoppingCart className="mr-3" size={18} />}
                     {product.status === 'EXPIRED' ? 'Inactive Item' : (product.inventoryCount <= 0 ? 'Out of Stock' : 'Add to Salon Basket')}
                   </Button>
+                  </>
+                  ) : (
+                    <p className="text-sm font-bold text-muted-foreground uppercase tracking-widest">
+                      Ordering is available only for customer accounts
+                    </p>
+                  )}
                 </div>
               </div>
             </div>

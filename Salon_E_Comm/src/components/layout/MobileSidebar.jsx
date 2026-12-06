@@ -57,7 +57,7 @@ export default function AppSidebar() {
             title: "My Orders",
             icon: <Package className="w-6 h-6" />,
             url: "/my-orders",
-            show: true
+            show: user?.role === 'SALON_OWNER'
         },
         {
             title: "My Rewards",

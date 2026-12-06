@@ -24,6 +24,10 @@ export default function ProductCard({ product }) {
       navigate('/auth/signin');
       return;
     }
+    if (user.role !== 'SALON_OWNER') {
+      toast.error('Only customer accounts can place orders');
+      return;
+    }
 
     setIsAdding(true);
     try {
