@@ -201,6 +201,12 @@ const handleRefundEvent = async (event, refund) => {
             { _id: updatedOrder._id, paymentStatus: { $ne: 'REFUNDED' } },
             { $set: { paymentStatus: 'REFUNDED' } }
         );
+        try {
+            const orderService = await import('../services/order.service.js');
+            await orderService.updateOrderStatus(updatedOrder._id, 'REFUNDED');
+        } catch (error) {
+            console.error(`[RAZORPAY] Refund post-processing failed for ${updatedOrder.orderNumber}:`, error.message);
+        }
     } else {
         await Order.updateOne(
             { _id: updatedOrder._id, paymentStatus: 'PAID' },

@@ -180,6 +180,7 @@ export const notificationAPI = {
 export const paymentAPI = {
     createOrder: (data) => api.post('/payments/create-order', data),
     verify: (data) => api.post('/payments/verify', data),
+    refund: (orderId, amountPaise) => api.post(`/payments/${orderId}/refund`, amountPaise ? { amountPaise } : {}),
 };
 
 

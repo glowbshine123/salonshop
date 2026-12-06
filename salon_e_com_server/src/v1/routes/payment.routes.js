@@ -10,6 +10,7 @@ router.post('/create-order', protect, authorize('SALON_OWNER'), paymentControlle
 
 // Verify payment signature (Razorpay will call frontend -> backend after checkout)
 router.post('/verify', protect, authorize('SALON_OWNER'), paymentController.verifyPayment);
+router.post('/:orderId/refund', protect, authorize('ADMIN'), paymentController.initiateRefund);
 
 // Razorpay Webhook
 import * as webhookController from '../controllers/webhook.controller.js';

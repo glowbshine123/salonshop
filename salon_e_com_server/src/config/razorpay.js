@@ -2,12 +2,27 @@ import Razorpay from 'razorpay';
 import dotenv from 'dotenv';
 dotenv.config();
 
-const razorpayInstance = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID,
-  key_secret: process.env.RAZORPAY_KEY_SECRET
-});
+const isEnabled = !!(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
+const razorpayInstance = isEnabled
+  ? new Razorpay({
+      key_id: process.env.RAZORPAY_KEY_ID,
+      key_secret: process.env.RAZORPAY_KEY_SECRET
+    })
+  : {
+      isEnabled: false,
+      payments: {
+        refund: async () => {
+          throw new Error('Refund gateway not configured.');
+        }
+      },
+      payouts: {
+        create: async () => {
+          throw new Error('Payout gateway not configured.');
+        }
+      }
+    };
 
-razorpayInstance.isEnabled = !!(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
+razorpayInstance.isEnabled = isEnabled;
 
 // Extend SDK to support payouts syntax for RazorpayX
 razorpayInstance.payouts = {

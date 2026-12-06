@@ -3,6 +3,16 @@ import crypto from 'crypto';
 import Order from '../models/Order.js';
 import { finalizeOrder } from '../services/order.service.js';
 
+export const calculateRefundAmountPaise = (orderTotalPaise, refundedPaise, requestedAmountPaise) => {
+    const remainingPaise = Number(orderTotalPaise) - Number(refundedPaise || 0);
+    if (!Number.isSafeInteger(remainingPaise) || remainingPaise <= 0) return null;
+
+    if (requestedAmountPaise == null) return remainingPaise;
+    const requested = Number(requestedAmountPaise);
+    if (!Number.isSafeInteger(requested) || requested <= 0 || requested > remainingPaise) return null;
+    return requested;
+};
+
 export const createRazorpayOrder = async (req, res) => {
     try {
         const { currency = 'INR', receipt, orderId } = req.body;
@@ -58,6 +68,57 @@ export const createRazorpayOrder = async (req, res) => {
             error: error.message,
             detail: error.error ? error.error.description : null
         });
+    }
+};
+
+export const initiateRefund = async (req, res) => {
+    try {
+        if (!razorpay || razorpay.isEnabled === false) {
+            return res.status(503).json({ message: 'Refund gateway not configured.' });
+        }
+
+        const order = await Order.findById(req.params.orderId);
+        if (!order) {
+            return res.status(404).json({ message: 'Order not found.' });
+        }
+        if (!['PAID', 'PARTIALLY_REFUNDED'].includes(order.paymentStatus)) {
+            return res.status(409).json({ message: 'This payment is not eligible for refund.' });
+        }
+
+        const paymentId = order.paymentDetails?.razorpay_payment_id;
+        if (!paymentId) {
+            return res.status(409).json({ message: 'Razorpay payment identifier is missing.' });
+        }
+
+        const orderTotalPaise = Math.round(Number(order.total) * 100);
+        const refundedPaise = Number(order.paymentDetails?.refundedAmount || 0);
+        const remainingPaise = orderTotalPaise - refundedPaise;
+        if (!Number.isSafeInteger(remainingPaise) || remainingPaise <= 0) {
+            return res.status(409).json({ message: 'No refundable balance remains.' });
+        }
+
+        const requestedAmountPaise = calculateRefundAmountPaise(
+            orderTotalPaise,
+            refundedPaise,
+            req.body?.amountPaise
+        );
+        if (requestedAmountPaise == null) {
+            return res.status(400).json({ message: 'Invalid refund amount.' });
+        }
+
+        const refund = await razorpay.payments.refund(paymentId, {
+            amount: requestedAmountPaise
+        });
+
+        res.status(202).json({
+            message: 'Refund request submitted.',
+            refundId: refund.id,
+            status: refund.status,
+            amountPaise: refund.amount
+        });
+    } catch (error) {
+        console.error('[Razorpay refund] Request failed:', error.message);
+        res.status(502).json({ message: error.message || 'Refund request failed.' });
     }
 };
 

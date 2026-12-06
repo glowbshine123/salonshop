@@ -26,7 +26,7 @@ import {
     SelectTrigger,
     SelectValue,
 } from "../../components/ui/select";
-import { orderAPI, userAPI } from '../../services/apiService';
+import { orderAPI, paymentAPI, userAPI } from '../../services/apiService';
 import { useLoading } from '../../context/LoadingContext';
 import { useSocket } from '../../context/SocketContext';
 import { toast } from 'react-hot-toast';
@@ -128,6 +128,18 @@ export default function AdminOrders() {
             setActiveActionId(null); // Close dropdown
             fetchData();
         } catch (err) {
+        }
+    };
+
+    const handleRefund = async (order) => {
+        if (!window.confirm(`Submit a full refund for order ${order.orderNumber}?`)) return;
+        try {
+            await paymentAPI.refund(order._id);
+            toast.success('Full refund request submitted.');
+            setActiveActionId(null);
+            fetchData();
+        } catch (err) {
+            toast.error(err.response?.data?.message || 'Failed to submit refund.');
         }
     };
 
@@ -356,6 +368,17 @@ export default function AdminOrders() {
                                                                     Transition Phase
                                                                 </div>
                                                                 <div className="max-h-48 overflow-y-auto custom-scrollbar">
+                                                                    {['PAID', 'PARTIALLY_REFUNDED'].includes(order.paymentStatus) && (
+                                                                        <button
+                                                                            onClick={(e) => {
+                                                                                e.stopPropagation();
+                                                                                handleRefund(order);
+                                                                            }}
+                                                                            className="w-full text-left px-3 py-2 rounded-lg text-[8px] font-bold uppercase tracking-widest text-rose-600 hover:bg-rose-50 transition-all mb-1"
+                                                                        >
+                                                                            Refund Payment
+                                                                        </button>
+                                                                    )}
                                                                     {['PENDING', 'PAID', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'COMPLETED', 'CANCELLED'].map(s => (
                                                                         <button
                                                                             key={s}

@@ -323,6 +323,17 @@ Deployment and public live functionality are now substantially verified. Full en
 
 Public API, authorization, CORS, frontend registration UI, build, and automated test suites are verified. Full Admin, Agent, Customer, reward, order, and database E2E scenarios require separate controlled accounts and an active read-only/staging database session.
 
+## 18. Refund and Razorpay Configuration Verification
+
+| Test | Status | Evidence |
+|---|---|---|
+| Refund amount validation | PASSED | 3 refund amount unit tests passed. |
+| Partial/full refund webhook status | PASSED | Existing webhook tests passed for partial and full refund states. |
+| Duplicate webhook protection | PASSED | Existing webhook tests passed for duplicate event delivery. |
+| Missing Razorpay key handling | PASSED | Razorpay now returns a graceful disabled configuration state instead of crashing startup. |
+| Admin refund API | IMPLEMENTED, NOT LIVE TESTED | `POST /api/v1/payments/:orderId/refund` is restricted to `ADMIN`; live browser/sandbox execution remains blocked. |
+| Admin refund UI | IMPLEMENTED, NOT LIVE TESTED | Admin Orders now displays a refund action for paid or partially refunded test orders. |
+
 ## 17. Latest Reward Fix Deployment
 
 - Commit `71900e3` was pushed to `main`.
