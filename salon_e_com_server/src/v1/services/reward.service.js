@@ -297,6 +297,7 @@ export const isRedemptionUnlocked = async (userId) => {
 export const validateRedemption = async (userId, pointsRequested, orderTotal, paymentMethod) => {
     if (!pointsRequested || pointsRequested <= 0) return { pointsToRedeem: 0, error: null };
 
+    await processExpiredRewards();
     const isUnlocked = await isRedemptionUnlocked(userId);
     if (!isUnlocked) return { pointsToRedeem: 0, error: "Reward redemption is locked until you complete 3 delivered orders." };
 
@@ -320,6 +321,12 @@ export const validateRedemption = async (userId, pointsRequested, orderTotal, pa
 // --- 5. FINALIZE REDEMPTION (Execute Deduction) ---
 export const executeRedemption = async (userId, orderId, pointsUsed) => {
     if (pointsUsed <= 0) return;
+
+    const existingTransaction = await RewardTransaction.findOne({
+        orderId,
+        type: 'REWARD_REDEEMED'
+    });
+    if (existingTransaction?.status === 'COMPLETED') return;
 
     const profile = await SalonOwnerProfile.findOne({ userId });
     const currentEligibleCount = await getSuccessfulOrderCount(userId);
@@ -386,6 +393,12 @@ export const reverseLockedRewards = async (orderId) => {
 export const reverseRedemption = async (orderId) => {
     const order = await Order.findById(orderId);
     if (!order || !order.pointsUsed || order.pointsUsed <= 0) return;
+
+    const existingTransaction = await RewardTransaction.findOne({
+        orderId: order._id,
+        type: 'REWARD_REDEEMED'
+    });
+    if (existingTransaction?.status === 'CANCELLED') return;
 
     const pointsToRefund = order.pointsUsed;
     await SalonOwnerProfile.findOneAndUpdate({ userId: order.customerId }, {

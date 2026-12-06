@@ -281,3 +281,44 @@ The Render source was corrected to `glowbshine123/salonshop`, branch `main`, and
 **FINAL STATUS: BLOCKED**
 
 Deployment and public live functionality are now substantially verified. Full end-to-end completion remains blocked by controlled test-account credentials and database-session access.
+
+## 16. 2026-12-06 Authenticated and Role Testing Update
+
+### Public and unauthenticated test results
+
+| Test | Status | Evidence |
+|---|---|---|
+| Public Admin role registration bypass | PASSED | `POST /api/v1/auth/register` with `role=ADMIN` returned HTTP 400. |
+| Public Agent role registration bypass | PASSED | `POST /api/v1/auth/register` with `role=AGENT` returned HTTP 400. |
+| Direct unauthenticated order creation | PASSED | `POST /api/v1/orders` returned HTTP 401. |
+| Direct unauthenticated cart access | PASSED | `GET /api/v1/cart` returned HTTP 401. |
+| Direct unauthenticated reward access | PASSED | `GET /api/v1/rewards/wallet` returned HTTP 401. |
+| Direct unauthenticated commission Slab access | PASSED | `GET /api/v1/admin/commission-slabs` returned HTTP 401. |
+| Direct unauthenticated Agent dashboard access | PASSED | `GET /api/v1/agent/dashboard` returned HTTP 401. |
+| Direct unauthenticated slider admin action | PASSED | `POST /api/v1/settings/sliders` returned HTTP 401. |
+| Protected route CORS | PASSED | OPTIONS preflight returned HTTP 200 and allowed `https://www.glowbshine.com` with credentials. |
+| Customer signup page | PASSED | Public signup form rendered all registration fields. |
+| Guest checkout redirect | PASSED | `/checkout` redirected to `/auth/signin`. |
+
+### Authenticated testing status
+
+| Area | Status | Reason |
+|---|---|---|
+| Customer login/profile/cart/checkout/rewards/orders | BLOCKED | Shared browser remained in guest state; no controlled Customer session was active. |
+| Agent login/dashboard/assigned orders | BLOCKED | No controlled Agent session or credentials were available. |
+| Admin login/dashboard/Slab/slider management | BLOCKED | No controlled Admin session or credentials were available. |
+| Reward four-month and three-order scenarios | BLOCKED | Requires controlled successful order history and database access. |
+| Real prepaid/COD order flows | BLOCKED | No approved test payment environment or controlled order account. |
+| Mobile authenticated layout | NOT TESTED | No authenticated mobile session or viewport automation. |
+
+### Confirmed reward edge-case fix
+
+- Redemption validation now processes expired reward ledgers before checking the available balance.
+- Repeated redemption execution is ignored once a completed `REWARD_REDEEMED` transaction exists for the order.
+- Repeated redemption reversal is ignored once the redemption transaction is already cancelled.
+
+### Overall testing status
+
+**FINAL STATUS: BLOCKED**
+
+Public API, authorization, CORS, frontend registration UI, build, and automated test suites are verified. Full Admin, Agent, Customer, reward, order, and database E2E scenarios require separate controlled accounts and an active read-only/staging database session.
