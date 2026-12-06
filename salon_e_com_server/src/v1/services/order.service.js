@@ -325,7 +325,6 @@ export const assignAgent = async (orderId, agentId) => {
 
     order.agentId = agentId || null;
     order.timeline.push({ status: 'AGENT_ASSIGNED', note: `Agent assigned: ${agentId}` });
-
     await order.save();
     return order;
 };
@@ -383,6 +382,12 @@ export const finalizeOrder = async (orderId) => {
     if (!order) throw new Error('Order not found');
     if (order.paymentStatus !== 'PAID' || !['PAYMENT_PENDING', 'PENDING'].includes(order.status)) {
         return order;
+    }
+
+    const rewardService = await import('./reward.service.js');
+    await rewardService.lockOrderRewards(order._id);
+    if (order.pointsUsed > 0) {
+        await rewardService.executeRedemption(order.customerId, order._id, order.pointsUsed);
     }
 
     // Clear Cart
@@ -457,25 +462,9 @@ export const updateOrderStatus = async (orderId, status) => {
     const order = await Order.findById(orderId);
     if (!order) throw new Error('Order not found');
 
-    const prevStatus = order.status;
     order.status = status;
     order.timeline.push({ status, note: `Status updated to ${status}` });
-
-    await notificationService.createNotification({
-        userId: order.customerId,
-        title: `Order ${status}`,
-        description: `Your order ${order.orderNumber} status has been updated to ${status}.`,
-        type: 'ORDER'
-    });
-
-    if (status === 'CANCELLED' && order.agentId) {
-        await notificationService.createNotification({
-            userId: order.agentId,
-            title: 'Order Cancelled',
-            description: `Order ${order.orderNumber} assigned to you has been cancelled.`,
-            type: 'ORDER'
-        });
-    }
+    await order.save();
 
     // REWARD LOGIC: Earn points on Delivery or Completion
     // Updated: Supports both DELIVERED and COMPLETED as triggers
@@ -528,8 +517,26 @@ export const updateOrderStatus = async (orderId, status) => {
         await commissionService.deductCommission(order);
     }
 
-    await order.save();
-    return order;
+    await notificationService.createNotification({
+        userId: order.customerId,
+        title: `Order ${status}`,
+        description: `Your order ${order.orderNumber} status has been updated to ${status}.`,
+        type: 'ORDER'
+    });
+
+    if (status === 'CANCELLED' && order.agentId) {
+        await notificationService.createNotification({
+            userId: order.agentId,
+            title: 'Order Cancelled',
+            description: `Order ${order.orderNumber} assigned to you has been cancelled.`,
+            type: 'ORDER'
+        });
+    }
+
+    if (status === 'CANCELLED' || status === 'REFUNDED') {
+        await order.save();
+    }
+    return await Order.findById(order._id);
 };
 
 export const getUnreadOrdersCount = async () => {

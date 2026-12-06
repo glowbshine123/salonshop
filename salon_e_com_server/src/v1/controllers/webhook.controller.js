@@ -1,10 +1,10 @@
 import Settlement from '../models/Settlement.js';
-import CommissionTransaction from '../models/CommissionTransaction.js';
-import AgentProfile from '../models/AgentProfile.js';
 import Order from '../models/Order.js';
 import RazorpayWebhookEvent from '../models/RazorpayWebhookEvent.js';
 import * as notificationService from '../services/notification.service.js';
+import { updateSettlementStatus } from '../services/settlement.service.js';
 import { finalizeOrder } from '../services/order.service.js';
+import { getSettlementStatusForPayoutEvent } from '../utils/payoutStatus.util.js';
 import {
     getRefundedPaymentStatus,
     getRazorpayWebhookEventId,
@@ -227,22 +227,11 @@ const handlePayoutEvent = async (event, payload) => {
         return;
     }
 
-    if (event === 'payout.processed') {
-        if (settlement.status === 'SUCCESS') return;
+    const status = getSettlementStatusForPayoutEvent(event);
+    if (!status || settlement.status === status) return;
 
-        settlement.status = 'SUCCESS';
-        settlement.settledAt = new Date();
-        await settlement.save();
-        await CommissionTransaction.updateMany(
-            { agentId: settlement.agentId, status: 'PENDING' },
-            { status: 'SETTLED' }
-        );
-        const agentProfile = await AgentProfile.findOne({ userId: settlement.agentId });
-        if (agentProfile) {
-            agentProfile.currentMonthEarnings = 0;
-            agentProfile.lastSettlementDate = new Date();
-            await agentProfile.save();
-        }
+    await updateSettlementStatus(settlement._id, { status });
+    if (status === 'paid') {
         await notificationService.createNotification({
             userId: settlement.agentId,
             title: 'Payout Successful',
@@ -251,11 +240,7 @@ const handlePayoutEvent = async (event, payload) => {
             priority: 'HIGH',
             metadata: { settlementId: settlement._id }
         });
-    } else if (['payout.failed', 'payout.rejected', 'payout.reversed'].includes(event)) {
-        if (settlement.status === 'FAILED') return;
-
-        settlement.status = 'FAILED';
-        await settlement.save();
+    } else {
         await notificationService.createNotification({
             userId: settlement.agentId,
             title: 'Payout Failed',

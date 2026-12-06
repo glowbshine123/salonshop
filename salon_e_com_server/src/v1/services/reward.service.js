@@ -1,10 +1,11 @@
-import User from '../models/User.js';
+import mongoose from 'mongoose';
 import SalonOwnerProfile from '../models/SalonOwnerProfile.js';
 import Order from '../models/Order.js';
 import RewardLedger from '../models/RewardLedger.js';
 import RewardTransaction from '../models/RewardTransaction.js';
 import * as notificationService from './notification.service.js';
 import SystemSettings from '../models/SystemSettings.js';
+import { isSuccessfulRewardOrder, successfulRewardPaymentFilter } from '../utils/reward.util.js';
 
 const getRewardConfig = async () => {
     let settings = await SystemSettings.findOne();
@@ -73,7 +74,9 @@ export const getRewardWallet = async (userId) => {
 };
 
 export const getRewardTransactions = async (userId, page = 1, limit = 20) => {
-    const skip = (page - 1) * limit;
+    const safePage = Number.isInteger(Number(page)) && Number(page) > 0 ? Number(page) : 1;
+    const safeLimit = Number.isInteger(Number(limit)) ? Math.min(100, Math.max(1, Number(limit))) : 20;
+    const skip = (safePage - 1) * safeLimit;
 
     // Filter for REWARD types
     const query = {
@@ -85,14 +88,15 @@ export const getRewardTransactions = async (userId, page = 1, limit = 20) => {
     const transactions = await RewardTransaction.find(query)
         .sort({ createdAt: -1 })
         .skip(skip)
-        .limit(limit)
+        .limit(safeLimit)
         .populate('orderId', 'orderNumber total');
 
     return {
         transactions,
         total,
-        page,
-        limit
+        page: safePage,
+        limit: safeLimit,
+        totalPages: Math.max(1, Math.ceil(total / safeLimit))
     };
 };
 
@@ -101,15 +105,18 @@ export const getDeliveredOrderCount = async (userId, excludeOrderId = null) => {
     return await getSuccessfulOrderCount(userId, excludeOrderId);
 };
 
-export const getSuccessfulOrderCount = async (userId, excludeOrderId = null) => {
+export const getSuccessfulOrderCount = async (userId, excludeOrderId = null, session = null) => {
     const query = {
         customerId: userId,
-        status: { $in: ['DELIVERED', 'COMPLETED'] }
+        status: { $in: ['DELIVERED', 'COMPLETED'] },
+        ...successfulRewardPaymentFilter
     };
     if (excludeOrderId) {
         query._id = { $ne: excludeOrderId };
     }
-    return await Order.countDocuments(query);
+    const countQuery = Order.countDocuments(query);
+    if (session) countQuery.session(session);
+    return await countQuery;
 };
 
 export const getEligibleOrderCount = async (userId) => {
@@ -181,101 +188,122 @@ export const lockOrderRewards = async (orderId) => {
     if (!order || !order.customerId || !order.salonRewardPoints || order.salonRewardPoints.earned <= 0) return;
 
     const pointsToLock = order.salonRewardPoints.earned;
+    const session = await mongoose.startSession();
+    try {
+        await session.withTransaction(async () => {
+            const existing = await RewardTransaction.findOne({
+                orderId: order._id,
+                type: { $in: ['REWARD_EARNED', 'REWARD_LOCKED'] }
+            }).session(session);
+            if (existing) return;
 
-    await SalonOwnerProfile.findOneAndUpdate({ userId: order.customerId }, {
-        $inc: { 'rewardPoints.locked': pointsToLock }
-    });
-
-    let transaction = await RewardTransaction.findOne({ orderId: order._id, type: { $in: ['REWARD_EARNED', 'REWARD_LOCKED'] } });
-    if (!transaction) {
-        await RewardTransaction.create({
-            userId: order.customerId,
-            orderId: order._id,
-            type: 'REWARD_LOCKED',
-            amount: pointsToLock,
-            status: 'PENDING',
-            description: `Rewards locked pending delivery for order #${order.orderNumber}`,
-            timeline: [{ status: 'PENDING', note: 'Rewards Locked' }]
+            await SalonOwnerProfile.findOneAndUpdate(
+                { userId: order.customerId },
+                { $inc: { 'rewardPoints.locked': pointsToLock } },
+                { upsert: true, new: true, setDefaultsOnInsert: true, session }
+            );
+            await RewardTransaction.create([{
+                userId: order.customerId,
+                orderId: order._id,
+                type: 'REWARD_LOCKED',
+                amount: pointsToLock,
+                status: 'PENDING',
+                description: `Rewards locked pending delivery for order #${order.orderNumber}`,
+                timeline: [{ status: 'PENDING', note: 'Rewards Locked' }]
+            }], { session });
         });
+    } finally {
+        await session.endSession();
     }
 };
 
 // --- 2. EARN POINTS (On Delivery) ---
 export const processOrderDeliveryRewards = async (orderId) => {
-    const order = await Order.findById(orderId);
-    if (!order || !order.customerId) return;
-    if (!['DELIVERED', 'COMPLETED'].includes(order.status)) return;
-    if (order.salonRewardPoints?.isCredited) return;
+    const session = await mongoose.startSession();
+    let rewardNotice;
+    try {
+        await session.withTransaction(async () => {
+            const order = await Order.findById(orderId).session(session);
+            if (!order || !order.customerId || !isSuccessfulRewardOrder(order)) return;
+            if (order.salonRewardPoints?.isCredited) return;
+            if (!order.salonRewardPoints) order.salonRewardPoints = { earned: 0, isCredited: false };
 
-    // Avoid double processing
-    const existingLedger = await RewardLedger.findOne({ orderId: order._id });
-    if (existingLedger) return;
-
-    // Calculate points based on the rules
-    const pointsToEarn = await calculatePoints(order.customerId, order.total, order.paymentMethod, order.pointsUsed, order._id, order.items);
-
-    if (pointsToEarn > 0) {
-        // Expiry: 4 months from NOW (Delivery time)
-        const expiryDate = new Date();
-        expiryDate.setMonth(expiryDate.getMonth() + 4);
-
-        // 1. Create Ledger Entry
-        await RewardLedger.create({
-            userId: order.customerId,
-            orderId: order._id,
-            pointsEarned: pointsToEarn,
-            pointsRemaining: pointsToEarn,
-            status: 'ACTIVE',
-            expiresAt: expiryDate,
-            activatedAt: new Date()
-        });
-
-        // 2. Update Salon Owner Wallet
-        await SalonOwnerProfile.findOneAndUpdate({ userId: order.customerId }, {
-            $inc: {
-                'rewardPoints.locked': -pointsToEarn,
-                'rewardPoints.available': pointsToEarn,
-                'rewardPoints.totalLifetimeEarned': pointsToEarn
+            const existingLedger = await RewardLedger.findOne({ orderId: order._id }).session(session);
+            if (existingLedger) {
+                order.salonRewardPoints.isCredited = true;
+                await order.save({ session });
+                return;
             }
-        });
 
-        // 3. Log Transaction - Update existing or create new
-        let transaction = await RewardTransaction.findOne({ orderId: order._id, type: { $in: ['REWARD_EARNED', 'REWARD_LOCKED'] } });
+            const pointsToEarn = Number(order.salonRewardPoints?.earned || 0);
+            if (pointsToEarn <= 0) {
+                order.salonRewardPoints.isCredited = true;
+                await order.save({ session });
+                return;
+            }
 
-        if (transaction) {
-            transaction.type = 'REWARD_EARNED';
-            transaction.status = 'COMPLETED';
-            transaction.expiresAt = expiryDate;
-            transaction.description = `Earned rewards for order #${order.orderNumber}`;
-            transaction.timeline.push({ status: 'COMPLETED', note: 'Rewards Earned and Unlocked' });
-            await transaction.save();
-        } else {
-            await RewardTransaction.create({
+            const expiryDate = new Date();
+            expiryDate.setMonth(expiryDate.getMonth() + 4);
+            await RewardLedger.create([{
                 userId: order.customerId,
                 orderId: order._id,
-                type: 'REWARD_EARNED',
-                amount: pointsToEarn,
-                status: 'COMPLETED',
+                pointsEarned: pointsToEarn,
+                pointsRemaining: pointsToEarn,
+                status: 'ACTIVE',
                 expiresAt: expiryDate,
-                description: `Earned rewards for order #${order.orderNumber}`,
-                timeline: [{ status: 'COMPLETED', note: 'Rewards Earned and Unlocked' }]
-            });
-        }
+                activatedAt: new Date()
+            }], { session });
 
-        // 4. Update Order (snapshot)
-        order.salonRewardPoints = {
-            earned: pointsToEarn,
-            isCredited: true,
-        };
-        await order.save();
+            const profile = await SalonOwnerProfile.findOneAndUpdate(
+                { userId: order.customerId },
+                { $setOnInsert: { userId: order.customerId } },
+                { upsert: true, new: true, setDefaultsOnInsert: true, session }
+            );
+            if (!profile.rewardPoints) profile.rewardPoints = {};
+            profile.rewardPoints.locked = Math.max(0, (profile.rewardPoints?.locked || 0) - pointsToEarn);
+            profile.rewardPoints.available = (profile.rewardPoints?.available || 0) + pointsToEarn;
+            profile.rewardPoints.totalLifetimeEarned = (profile.rewardPoints?.totalLifetimeEarned || 0) + pointsToEarn;
+            await profile.save({ session });
 
-        // 5. Notify
+            let transaction = await RewardTransaction.findOne({
+                orderId: order._id,
+                type: { $in: ['REWARD_EARNED', 'REWARD_LOCKED'] }
+            }).session(session);
+            if (transaction) {
+                transaction.type = 'REWARD_EARNED';
+                transaction.status = 'COMPLETED';
+                transaction.expiresAt = expiryDate;
+                transaction.description = `Earned rewards for order #${order.orderNumber}`;
+                transaction.timeline.push({ status: 'COMPLETED', note: 'Rewards Earned and Unlocked' });
+                await transaction.save({ session });
+            } else {
+                await RewardTransaction.create([{
+                    userId: order.customerId,
+                    orderId: order._id,
+                    type: 'REWARD_EARNED',
+                    amount: pointsToEarn,
+                    status: 'COMPLETED',
+                    expiresAt: expiryDate,
+                    description: `Earned rewards for order #${order.orderNumber}`,
+                    timeline: [{ status: 'COMPLETED', note: 'Rewards Earned and Unlocked' }]
+                }], { session });
+            }
+
+            order.salonRewardPoints.isCredited = true;
+            await order.save({ session });
+            rewardNotice = { userId: order.customerId, pointsToEarn, orderId: order._id };
+        });
+    } finally {
+        await session.endSession();
+    }
+
+    if (rewardNotice) {
         await notificationService.createNotification({
-            userId: order.customerId,
+            userId: rewardNotice.userId,
             title: 'Rewards Earned!',
-            description: `You've earned ${pointsToEarn} points from your recent order. They will expire in 4 months.`,
+            description: `You've earned ${rewardNotice.pointsToEarn} points from your recent order. They will expire in 4 months.`,
             type: 'REWARD',
-            metadata: { orderId: order._id }
+            metadata: { orderId: rewardNotice.orderId }
         });
     }
 };
@@ -322,126 +350,159 @@ export const validateRedemption = async (userId, pointsRequested, orderTotal, pa
 export const executeRedemption = async (userId, orderId, pointsUsed) => {
     if (pointsUsed <= 0) return;
 
-    const existingTransaction = await RewardTransaction.findOne({
-        orderId,
-        type: 'REWARD_REDEEMED'
-    });
-    if (existingTransaction?.status === 'COMPLETED') return;
+    const session = await mongoose.startSession();
+    try {
+        await session.withTransaction(async () => {
+            const existingTransaction = await RewardTransaction.findOne({
+                orderId,
+                type: 'REWARD_REDEEMED'
+            }).session(session);
+            if (existingTransaction?.status === 'COMPLETED') return;
+            if (existingTransaction?.status === 'CANCELLED') {
+                throw new Error('Redemption for this order has already been reversed.');
+            }
 
-    const profile = await SalonOwnerProfile.findOne({ userId });
-    const currentEligibleCount = await getSuccessfulOrderCount(userId);
-    const previousCount = profile?.rewardPoints?.ordersCountAtLastRedemption || 0;
+            const profile = await SalonOwnerProfile.findOne({ userId }).session(session);
+            if (!profile || (profile.rewardPoints?.available || 0) < pointsUsed) {
+                throw new Error('Insufficient reward balance.');
+            }
 
-    await SalonOwnerProfile.findOneAndUpdate({ userId }, {
-        $inc: { 'rewardPoints.available': -pointsUsed },
-        $set: { 'rewardPoints.ordersCountAtLastRedemption': currentEligibleCount }
-    });
+            const currentEligibleCount = await getSuccessfulOrderCount(userId, null, session);
+            const previousCount = profile.rewardPoints?.ordersCountAtLastRedemption || 0;
+            const balanceUpdate = await SalonOwnerProfile.updateOne(
+                { userId, 'rewardPoints.available': { $gte: pointsUsed } },
+                {
+                    $inc: { 'rewardPoints.available': -pointsUsed },
+                    $set: { 'rewardPoints.ordersCountAtLastRedemption': currentEligibleCount }
+                },
+                { session }
+            );
+            if (!balanceUpdate.modifiedCount) throw new Error('Insufficient reward balance.');
 
-    await Order.findByIdAndUpdate(orderId, {
-        'salonRewardPoints.currentOrdersCountAtLastRedemption': currentEligibleCount,
-        'salonRewardPoints.previousOrdersCountAtLastRedemption': previousCount
-    });
+            let remainingToDeduct = pointsUsed;
+            const activeLedgers = await RewardLedger.find({
+                userId,
+                status: 'ACTIVE',
+                pointsRemaining: { $gt: 0 }
+            }).sort({ expiresAt: 1 }).session(session);
 
-    let remainingToDeduct = pointsUsed;
-    const activeLedgers = await RewardLedger.find({
-        userId,
-        status: 'ACTIVE',
-        pointsRemaining: { $gt: 0 }
-    }).sort({ expiresAt: 1 });
+            for (const ledger of activeLedgers) {
+                if (remainingToDeduct <= 0) break;
+                const deduction = Math.min(ledger.pointsRemaining, remainingToDeduct);
+                ledger.pointsRemaining -= deduction;
+                if (ledger.pointsRemaining === 0) ledger.status = 'FULLY_REDEEMED';
+                await ledger.save({ session });
+                remainingToDeduct -= deduction;
+            }
+            if (remainingToDeduct > 0) throw new Error('Reward ledger balance is inconsistent.');
 
-    for (const ledger of activeLedgers) {
-        if (remainingToDeduct <= 0) break;
-        const deduction = Math.min(ledger.pointsRemaining, remainingToDeduct);
-        ledger.pointsRemaining -= deduction;
-        if (ledger.pointsRemaining === 0) ledger.status = 'FULLY_REDEEMED';
-        await ledger.save();
-        remainingToDeduct -= deduction;
-    }
+            await Order.findByIdAndUpdate(orderId, {
+                'salonRewardPoints.currentOrdersCountAtLastRedemption': currentEligibleCount,
+                'salonRewardPoints.previousOrdersCountAtLastRedemption': previousCount
+            }, { session });
 
-    let transaction = await RewardTransaction.findOne({ orderId, type: 'REWARD_REDEEMED' });
-    if (!transaction) {
-        await RewardTransaction.create({
-            userId,
-            orderId,
-            type: 'REWARD_REDEEMED',
-            amount: pointsUsed,
-            status: 'COMPLETED',
-            description: `Redeemed ${pointsUsed} points for order #${orderId}`,
-            timeline: [{ status: 'COMPLETED', note: 'Points Deducted' }]
+            await RewardTransaction.create([{
+                userId,
+                orderId,
+                type: 'REWARD_REDEEMED',
+                amount: pointsUsed,
+                status: 'COMPLETED',
+                description: `Redeemed ${pointsUsed} points for order #${orderId}`,
+                timeline: [{ status: 'COMPLETED', note: 'Points Deducted' }]
+            }], { session });
         });
+    } finally {
+        await session.endSession();
     }
 };
 
 export const reverseLockedRewards = async (orderId) => {
-    const order = await Order.findById(orderId);
-    if (!order || !order.customerId || !order.salonRewardPoints || order.salonRewardPoints.earned <= 0) return;
+    const session = await mongoose.startSession();
+    try {
+        await session.withTransaction(async () => {
+            const order = await Order.findById(orderId).session(session);
+            if (!order || !order.customerId || !order.salonRewardPoints || order.salonRewardPoints.earned <= 0) return;
 
-    const pointsToReverse = order.salonRewardPoints.earned;
-    await SalonOwnerProfile.findOneAndUpdate({ userId: order.customerId }, {
-        $inc: { 'rewardPoints.locked': -pointsToReverse }
-    });
+            const transaction = await RewardTransaction.findOne({
+                orderId: order._id,
+                type: { $in: ['REWARD_EARNED', 'REWARD_LOCKED'] }
+            }).session(session);
+            if (!transaction || transaction.status === 'CANCELLED') return;
 
-    let transaction = await RewardTransaction.findOne({ orderId: order._id, type: { $in: ['REWARD_EARNED', 'REWARD_LOCKED'] } });
-    if (transaction) {
-        transaction.status = 'CANCELLED';
-        transaction.timeline.push({ status: 'CANCELLED', note: 'Order Cancelled - Rewards Reversed' });
-        await transaction.save();
+            const profile = await SalonOwnerProfile.findOne({ userId: order.customerId }).session(session);
+            if (profile) {
+                profile.rewardPoints.locked = Math.max(
+                    0,
+                    (profile.rewardPoints?.locked || 0) - order.salonRewardPoints.earned
+                );
+                await profile.save({ session });
+            }
+            transaction.status = 'CANCELLED';
+            transaction.timeline.push({ status: 'CANCELLED', note: 'Order Cancelled - Rewards Reversed' });
+            await transaction.save({ session });
+        });
+    } finally {
+        await session.endSession();
     }
 };
 
 // --- 6. REVERSE REDEMPTION (On Refund/Cancel) ---
 export const reverseRedemption = async (orderId) => {
-    const order = await Order.findById(orderId);
-    if (!order || !order.pointsUsed || order.pointsUsed <= 0) return;
+    const session = await mongoose.startSession();
+    try {
+        await session.withTransaction(async () => {
+            const order = await Order.findById(orderId).session(session);
+            if (!order || !order.pointsUsed || order.pointsUsed <= 0) return;
 
-    const existingTransaction = await RewardTransaction.findOne({
-        orderId: order._id,
-        type: 'REWARD_REDEEMED'
-    });
-    if (existingTransaction?.status === 'CANCELLED') return;
+            const transaction = await RewardTransaction.findOne({
+                orderId: order._id,
+                type: 'REWARD_REDEEMED'
+            }).session(session);
+            if (!transaction || transaction.status === 'CANCELLED') return;
 
-    const pointsToRefund = order.pointsUsed;
-    await SalonOwnerProfile.findOneAndUpdate({ userId: order.customerId }, {
-        $inc: { 'rewardPoints.available': pointsToRefund }
-    });
+            const pointsToRefund = transaction.amount;
+            const expiryDate = new Date();
+            expiryDate.setMonth(expiryDate.getMonth() + 4);
 
-    const expiryDate = new Date();
-    expiryDate.setMonth(expiryDate.getMonth() + 4);
+            await SalonOwnerProfile.findOneAndUpdate(
+                { userId: order.customerId },
+                { $inc: { 'rewardPoints.available': pointsToRefund } },
+                { upsert: true, new: true, setDefaultsOnInsert: true, session }
+            );
+            await RewardLedger.create([{
+                userId: order.customerId,
+                orderId: order._id,
+                pointsEarned: pointsToRefund,
+                pointsRemaining: pointsToRefund,
+                status: 'ACTIVE',
+                expiresAt: expiryDate,
+                activatedAt: new Date()
+            }], { session });
 
-    await RewardLedger.create({
-        userId: order.customerId,
-        orderId: order._id,
-        pointsEarned: pointsToRefund,
-        pointsRemaining: pointsToRefund,
-        status: 'ACTIVE',
-        expiresAt: expiryDate,
-        activatedAt: new Date()
-    });
+            transaction.status = 'CANCELLED';
+            transaction.timeline.push({ status: 'CANCELLED', note: 'Order Cancelled - Points Refunded' });
+            await transaction.save({ session });
+            await RewardTransaction.create([{
+                userId: order.customerId,
+                orderId: order._id,
+                type: 'REWARD_EARNED',
+                amount: pointsToRefund,
+                status: 'COMPLETED',
+                expiresAt: expiryDate,
+                description: `Points returned from cancelled order #${order.orderNumber}`,
+                timeline: [{ status: 'COMPLETED', note: 'Redeemed points returned' }]
+            }], { session });
 
-    let transaction = await RewardTransaction.findOne({ orderId: order._id, type: 'REWARD_REDEEMED' });
-    if (transaction) {
-        transaction.status = 'CANCELLED';
-        transaction.timeline.push({ status: 'CANCELLED', note: 'Order Cancelled - Points Refunded' });
-        await transaction.save();
-    } else {
-        await RewardTransaction.create({
-            userId: order.customerId,
-            orderId: order._id,
-            type: 'REWARD_EARNED',
-            amount: pointsToRefund,
-            status: 'COMPLETED',
-            description: `Points reversed from cancelled order #${order.orderNumber}`,
-            timeline: [{ status: 'COMPLETED', note: 'Refunded' }]
+            if (order.salonRewardPoints?.previousOrdersCountAtLastRedemption !== undefined) {
+                const profile = await SalonOwnerProfile.findOne({ userId: order.customerId }).session(session);
+                if (profile && profile.rewardPoints?.ordersCountAtLastRedemption === order.salonRewardPoints.currentOrdersCountAtLastRedemption) {
+                    profile.rewardPoints.ordersCountAtLastRedemption = order.salonRewardPoints.previousOrdersCountAtLastRedemption;
+                    await profile.save({ session });
+                }
+            }
         });
-    }
-
-    if (order.salonRewardPoints?.previousOrdersCountAtLastRedemption !== undefined) {
-        const currentProfile = await SalonOwnerProfile.findOne({ userId: order.customerId });
-        if (currentProfile && currentProfile.rewardPoints?.ordersCountAtLastRedemption === order.salonRewardPoints.currentOrdersCountAtLastRedemption) {
-            await SalonOwnerProfile.findOneAndUpdate({ userId: order.customerId }, {
-                $set: { 'rewardPoints.ordersCountAtLastRedemption': order.salonRewardPoints.previousOrdersCountAtLastRedemption }
-            });
-        }
+    } finally {
+        await session.endSession();
     }
 };
 
@@ -450,36 +511,56 @@ export const processExpiredRewards = async () => {
     const now = new Date();
     const expiredLedgers = await RewardLedger.find({
         status: 'ACTIVE',
-        expiresAt: { $lt: now }
-    });
+        expiresAt: { $lt: now },
+        pointsRemaining: { $gt: 0 }
+    }).select('_id');
 
     let count = 0;
-    for (const ledger of expiredLedgers) {
-        const amountToExpire = ledger.pointsRemaining;
-        if (amountToExpire > 0) {
-            await SalonOwnerProfile.findOneAndUpdate({ userId: ledger.userId }, {
-                $inc: { 'rewardPoints.available': -amountToExpire }
+    for (const { _id } of expiredLedgers) {
+        const session = await mongoose.startSession();
+        let expiryNotice;
+        try {
+            await session.withTransaction(async () => {
+                const ledger = await RewardLedger.findOneAndUpdate(
+                    { _id, status: 'ACTIVE', expiresAt: { $lt: now }, pointsRemaining: { $gt: 0 } },
+                    { $set: { status: 'EXPIRED' } },
+                    { new: true, session }
+                );
+                if (!ledger) return;
+
+                const amountToExpire = ledger.pointsRemaining;
+                ledger.pointsRemaining = 0;
+                await ledger.save({ session });
+                const profileUpdate = await SalonOwnerProfile.updateOne(
+                    { userId: ledger.userId, 'rewardPoints.available': { $gte: amountToExpire } },
+                    { $inc: { 'rewardPoints.available': -amountToExpire } },
+                    { session }
+                );
+                if (!profileUpdate.modifiedCount) throw new Error('Reward balance is inconsistent during expiry.');
+                await RewardTransaction.create([{
+                    userId: ledger.userId,
+                    orderId: ledger.orderId,
+                    type: 'REWARD_EXPIRED',
+                    amount: amountToExpire,
+                    status: 'COMPLETED',
+                    description: `Points expired from order #${ledger.orderId}`,
+                    timeline: [{ status: 'COMPLETED', note: 'Points Expired' }]
+                }], { session });
+                expiryNotice = { userId: ledger.userId, amountToExpire };
             });
-            ledger.status = 'EXPIRED';
-            ledger.pointsRemaining = 0;
-            await ledger.save();
-            await RewardTransaction.create({
-                userId: ledger.userId,
-                orderId: ledger.orderId,
-                type: 'REWARD_EXPIRED',
-                amount: amountToExpire,
-                status: 'COMPLETED',
-                description: `Points expired from order #${ledger.orderId}`,
-                timeline: [{ status: 'COMPLETED', note: 'Points Expired' }]
-            });
+        } finally {
+            await session.endSession();
+        }
+
+        if (expiryNotice) {
             await notificationService.createNotification({
-                userId: ledger.userId,
+                userId: expiryNotice.userId,
                 title: 'Points Expired',
-                description: `Your ${amountToExpire} reward points expired today.`,
+                description: `Your ${expiryNotice.amountToExpire} reward points expired today.`,
                 type: 'REWARD',
                 priority: 'HIGH'
             });
-            count++;
+            count += 1;
         }
     }
     return count;

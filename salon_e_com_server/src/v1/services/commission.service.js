@@ -76,7 +76,7 @@ export const syncAgentStats = async (agentId) => {
 
     const totalEarnings = allTransactions.reduce((sum, t) => sum + t.amount, 0);
     const monthEarnings = allTransactions
-        .filter(t => t.month === currentMonth)
+        .filter(t => t.month === currentMonth && t.status === 'PENDING')
         .reduce((sum, t) => sum + t.amount, 0);
 
     const Settlement = (await import('../models/Settlement.js')).default;

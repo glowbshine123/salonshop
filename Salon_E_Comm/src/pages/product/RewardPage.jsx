@@ -16,9 +16,14 @@ import {
 export default function RewardPage() {
     const [wallet, setWallet] = useState(null);
     const [transactions, setTransactions] = useState([]);
-    const { startLoading, finishLoading } = useLoading();
+    const [totalTransactions, setTotalTransactions] = useState(0);
+    const [page, setPage] = useState(1);
+    const [totalPages, setTotalPages] = useState(1);
+    const { finishLoading } = useLoading();
     const [loading, setLoading] = useState(true);
+    const [historyLoading, setHistoryLoading] = useState(true);
     const [error, setError] = useState('');
+    const [historyError, setHistoryError] = useState('');
 
     const formatExpiryDate = (dateString) => {
         if (!dateString) return '-';
@@ -40,14 +45,10 @@ export default function RewardPage() {
     useEffect(() => {
         const fetchData = async () => {
             try {
-                const [walletRes, trxRes] = await Promise.all([
-                    rewardAPI.getRewardWallet(),
-                    rewardAPI.getRewardTransactions({ page: 1, limit: 10 })
-                ]);
+                const walletRes = await rewardAPI.getRewardWallet();
                 setWallet(walletRes.data);
-                setTransactions(trxRes.data.transactions);
             } catch (err) {
-                console.error("Error fetching rewards:", err);
+                console.error('Error fetching reward wallet:', err);
                 setError(err.response?.data?.message || 'Unable to load your reward information.');
             } finally {
                 setLoading(false);
@@ -55,7 +56,26 @@ export default function RewardPage() {
             }
         };
         fetchData();
-    }, []);
+    }, [finishLoading]);
+
+    useEffect(() => {
+        const fetchTransactions = async () => {
+            setHistoryLoading(true);
+            try {
+                const response = await rewardAPI.getRewardTransactions({ page, limit: 10 });
+                setTransactions(response.data.transactions || []);
+                setTotalTransactions(response.data.total || 0);
+                setTotalPages(Math.max(1, response.data.totalPages || 1));
+                setHistoryError('');
+            } catch (err) {
+                console.error('Error fetching reward history:', err);
+                setHistoryError(err.response?.data?.message || 'Unable to load your reward history.');
+            } finally {
+                setHistoryLoading(false);
+            }
+        };
+        fetchTransactions();
+    }, [page]);
 
     if (loading) {
         return (
@@ -68,7 +88,15 @@ export default function RewardPage() {
         );
     }
 
-    if (!wallet) return null;
+    if (!wallet) {
+        return (
+            <div className="min-h-screen flex items-center justify-center bg-white px-4">
+                <p className="text-sm font-bold text-destructive">
+                    {error || 'Reward wallet is unavailable.'}
+                </p>
+            </div>
+        );
+    }
 
     return (
         <div className="min-h-screen bg-white py-6">
@@ -194,6 +222,11 @@ export default function RewardPage() {
                             <History size={16} className="text-primary" /> Reward History
                         </h3>
                     </div>
+                    {historyError && (
+                        <div className="px-6 py-3 text-sm font-bold text-destructive" role="alert">
+                            {historyError}
+                        </div>
+                    )}
                     <div className="overflow-x-auto">
                         <table className="w-full text-left">
                             <thead className="bg-muted/30">
@@ -201,12 +234,19 @@ export default function RewardPage() {
                                     <th className="px-6 py-4 text-[10px] font-black text-muted-foreground uppercase tracking-widest">Date</th>
                                     <th className="px-6 py-4 text-[10px] font-black text-muted-foreground uppercase tracking-widest">Activity</th>
                                     <th className="px-6 py-4 text-[10px] font-black text-muted-foreground uppercase tracking-widest">Order</th>
+                                    <th className="px-6 py-4 text-[10px] font-black text-muted-foreground uppercase tracking-widest">Status</th>
                                     <th className="px-6 py-4 text-[10px] font-black text-muted-foreground uppercase tracking-widest">Expiry Date</th>
                                     <th className="px-6 py-4 text-[10px] font-black text-muted-foreground uppercase tracking-widest text-right">Points</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-border">
-                                {transactions.length > 0 ? transactions.map((trx) => (
+                                {historyLoading ? (
+                                    <tr>
+                                        <td colSpan="6" className="p-12 text-center text-xs font-bold text-muted-foreground">
+                                            Loading reward history...
+                                        </td>
+                                    </tr>
+                                ) : transactions.length > 0 ? transactions.map((trx) => (
                                     <tr key={trx._id} className="hover:bg-muted/10 transition-colors">
                                         <td className="px-6 py-4 text-xs font-bold text-muted-foreground">
                                             {new Date(trx.createdAt).toLocaleDateString()}
@@ -218,10 +258,16 @@ export default function RewardPage() {
                                                         'bg-muted text-muted-foreground border-border'
                                                 }`}>
                                                 {trx.type.replace('REWARD_', '')}
+                                                    <span className="block mt-1 normal-case tracking-normal text-[9px] font-bold text-muted-foreground">
+                                                        {trx.description}
+                                                    </span>
                                             </span>
                                         </td>
                                         <td className="px-6 py-4 text-xs font-black text-foreground uppercase tracking-tight">
                                             {trx.orderId ? trx.orderId.orderNumber : '-'}
+                                        </td>
+                                        <td className="px-6 py-4 text-[10px] font-black uppercase tracking-widest">
+                                            {trx.status}
                                         </td>
                                         <td className="px-6 py-4 text-[10px] font-bold text-muted-foreground uppercase tracking-tighter">
                                             {trx.expiresAt ? formatExpiryDate(trx.expiresAt) : '-'}
@@ -233,7 +279,7 @@ export default function RewardPage() {
                                     </tr>
                                 )) : (
                                     <tr>
-                                        <td colSpan="5" className="p-12 text-center text-[10px] font-black uppercase tracking-widest text-muted-foreground italic">
+                                        <td colSpan="6" className="p-12 text-center text-[10px] font-black uppercase tracking-widest text-muted-foreground italic">
                                             No reward history yet.
                                         </td>
                                     </tr>
@@ -241,6 +287,31 @@ export default function RewardPage() {
                             </tbody>
                         </table>
                     </div>
+                    {totalPages > 1 && (
+                        <div className="flex items-center justify-between border-t border-border px-6 py-4">
+                            <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
+                                Page {page} of {totalPages} · {totalTransactions} records
+                            </span>
+                            <div className="flex gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setPage((current) => Math.max(1, current - 1))}
+                                    disabled={page === 1 || historyLoading}
+                                    className="rounded border border-border px-3 py-2 text-xs font-bold disabled:opacity-40"
+                                >
+                                    Previous
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setPage((current) => Math.min(totalPages, current + 1))}
+                                    disabled={page === totalPages || historyLoading}
+                                    className="rounded border border-border px-3 py-2 text-xs font-bold disabled:opacity-40"
+                                >
+                                    Next
+                                </button>
+                            </div>
+                        </div>
+                    )}
                 </div>
             </div>
         </div>
