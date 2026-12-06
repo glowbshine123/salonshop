@@ -322,3 +322,10 @@ Deployment and public live functionality are now substantially verified. Full en
 **FINAL STATUS: BLOCKED**
 
 Public API, authorization, CORS, frontend registration UI, build, and automated test suites are verified. Full Admin, Agent, Customer, reward, order, and database E2E scenarios require separate controlled accounts and an active read-only/staging database session.
+
+## 17. Latest Reward Fix Deployment
+
+- Commit `71900e3` was pushed to `main`.
+- Render auto-deploy reported `Deploy succeeded` for commit `71900e3`.
+- Frontend code in this commit is unchanged; the latest Vercel production deployment remains the verified `27736d1` build.
+- Backend reward duplicate/expiry fix is expected to be live after the successful Render deploy.
