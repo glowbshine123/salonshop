@@ -240,3 +240,44 @@ The implementation must not be reported as fully verified until:
 - Socket fallback now uses the production backend in production deployments.
 - Production database startup now requires `MONGO_URI`.
 - Added role and commission validation tests.
+
+## 15. 2026-12-06 Deployment Recovery and Final Live Smoke
+
+### Deployment root cause
+
+The Render service was configured to build `sandeshlawhale/salonshop` while the production source is `glowbshine123/salonshop`. This caused the live service to remain on commit `6ea9f93`.
+
+The Render source was corrected to `glowbshine123/salonshop`, branch `main`, and a manual production deploy was started for commit `27736d1`.
+
+### Deployment verification
+
+| Component | Status | Evidence |
+|---|---|---|
+| Vercel project | PASSED | Project `salonshop` is linked to `www.glowbshine.com`; latest commit `27736d1` is Ready in production. |
+| Vercel build | PASSED | Build log confirmed commit `27736d1`, branch `main`, successful Vite build, and production deployment. |
+| Vercel API environment | PASSED | `VITE_API_BASE_URL` and `VITE_SOCKET_URL` are configured for Production, Preview, and Development. |
+| Render source repository | PASSED | Render service now points to `glowbshine123/salonshop` on `main`. |
+| Render deploy | PASSED | Manual deploy for commit `27736d1` reported `Deploy succeeded` with a 45.1-second duration. |
+| Render service health | PASSED | `/api/v1/health` returned HTTP 200 after redeploy. |
+| Live slider API | PASSED | `/api/v1/settings/sliders` returned HTTP 200 after redeploy. |
+| Live protected APIs | PASSED | `/api/v1/orders`, `/api/v1/cart`, `/api/v1/rewards/wallet`, and `/api/v1/auth/me` returned HTTP 401 without credentials. |
+| Live CORS | PASSED | Preflight requests for `https://www.glowbshine.com` returned HTTP 200 with matching allowed origin and credentials. |
+| Live public database-backed APIs | PASSED | Settings, products, categories, and stats returned real HTTP 200 JSON responses. |
+| Browser guest checkout | PASSED | Direct `/checkout` navigation redirected to `/auth/signin`. |
+| Invalid login | PASSED | Invalid credentials returned HTTP 401 and did not create or modify data. |
+| Login page | PASSED | Browser rendered the login form and its registration/forgot-password controls. |
+
+### Still blocked
+
+- Customer, Admin, and Agent authenticated browser/E2E scenarios remain blocked by unavailable test credentials.
+- Reward order-history scenarios remain blocked by unavailable controlled successful-order data.
+- Commission create/edit/delete E2E remains blocked by unavailable authorized admin testing credentials.
+- Slider admin upload/edit/delete E2E remains blocked by unavailable authorized admin testing credentials.
+- Mobile viewport automation and authenticated console/network traces remain blocked.
+- MongoDB MCP database records remain blocked because no database connection is selected in the MCP sidebar.
+
+### Updated overall status
+
+**FINAL STATUS: BLOCKED**
+
+Deployment and public live functionality are now substantially verified. Full end-to-end completion remains blocked by controlled test-account credentials and database-session access.
