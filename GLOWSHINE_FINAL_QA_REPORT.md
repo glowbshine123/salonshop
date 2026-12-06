@@ -351,6 +351,12 @@ Public API, authorization, CORS, frontend registration UI, build, and automated 
 
 No further authenticated tests should be marked PASS based on UI confirmations alone. Testing resumes only after the shared browser has a verified Customer, Agent, or Admin session and the database/payment environments are available.
 
+### Final contradiction check
+
+- A fresh `/profile` request returned the sign-in page, confirming no active Customer session in the browser.
+- MongoDB MCP still reported no active connection and requested selection of `cluster0.g5y6oys.mongodb.net`.
+- Therefore Customer, Agent, Admin, reward-history, COD/prepaid, refund, commission, and slider browser CRUD tests remain BLOCKED.
+
 ## 17. Latest Reward Fix Deployment
 
 - Commit `71900e3` was pushed to `main`.
