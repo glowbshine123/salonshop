@@ -23,7 +23,7 @@ export const resolveRewardPercentage = (productPercentage, defaultPercentage) =>
     return normalized === undefined ? defaultPercentage : normalized;
 };
 
-export const isSuccessfulRewardOrder =({ status, paymentStatus, paymentMethod }) => {
+export const isSuccessfulRewardOrder = ({ status, paymentStatus, paymentMethod }) => {
     if (!['DELIVERED', 'COMPLETED'].includes(status)) return false;
     if (paymentStatus === 'PAID') return true;
     return ['COD', 'POSTPAID'].includes(String(paymentMethod || '').toUpperCase());
