@@ -84,7 +84,7 @@ export default function AddProductPage() {
                             expiryDate: product.expiryDate ? new Date(product.expiryDate).toISOString().split('T')[0] : '',
                             weight: product.weight || '',
                             contentSections: product.contentSections || [],
-                            rewardPercentage: product.rewardPercentage || ''
+                            rewardPercentage: product.rewardPercentage ?? ''
                         });
 
                         // Handle existing images
@@ -211,7 +211,11 @@ export default function AddProductPage() {
         try {
             const data = new FormData();
             Object.keys(formData).forEach(key => {
-                if (key === 'contentSections') {
+                if (key === 'rewardPercentage' && String(formData[key] ?? '').trim() === '') {
+                    // Blank = use the global default %. On create, leave it out; on edit,
+                    // send '' so the server clears any previously set value.
+                    if (isEdit) data.append(key, '');
+                } else if (key === 'contentSections') {
                     data.append(key, JSON.stringify(formData[key]));
                 } else {
                     data.append(key, formData[key]);
@@ -542,6 +546,9 @@ export default function AddProductPage() {
                                             name="rewardPercentage"
                                             value={formData.rewardPercentage}
                                             onChange={handleChange}
+                                            min="0"
+                                            max="100"
+                                            step="0.01"
                                             placeholder="Default (10%)"
                                             className="w-full px-6 py-4 bg-white border border-orange-100 rounded-2xl focus:border-orange-500 outline-none transition-all font-black text-lg tracking-tight shadow-sm"
                                         />

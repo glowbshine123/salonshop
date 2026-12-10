@@ -7,6 +7,7 @@ import * as notificationService from './notification.service.js';
 import SystemSettings from '../models/SystemSettings.js';
 import {
     isSuccessfulRewardOrder,
+    resolveRewardPercentage,
     successfulRewardPaymentFilter,
     summarizeRewardWallet
 } from '../utils/reward.util.js';
@@ -182,9 +183,8 @@ export const calculatePoints = async (userId, orderTotal, paymentMethod, pointsR
         for (const item of calculationItems) {
             const product = item.productId && item.productId.name ? item.productId : await import('../models/Product.js').then(m => m.default.findById(item.productId));
 
-            const itemRewardPercentage = (product && product.rewardPercentage !== undefined)
-                ? product.rewardPercentage
-                : defaultRewardPercentage;
+            // A blank (null/'') product reward % must fall back to the default, not count as 0%.
+            const itemRewardPercentage = resolveRewardPercentage(product?.rewardPercentage, defaultRewardPercentage);
 
             const itemTotal = (item.priceAtPurchase || item.price || 0) * (item.quantity || 1);
 

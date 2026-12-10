@@ -1,5 +1,6 @@
 // src/v1/services/product.service.js
 import Product from '../models/Product.js';
+import { normalizeRewardPercentage } from '../utils/reward.util.js';
 
 export const listProducts = async (filters = {}) => {
     // New: Check for expired products before listing
@@ -163,6 +164,11 @@ export const createProduct = async (productData) => {
         }
     });
 
+    // Blank reward % means "use the global default": don't store it as null.
+    const rewardPercentage = normalizeRewardPercentage(productData.rewardPercentage);
+    if (rewardPercentage === undefined) delete productData.rewardPercentage;
+    else productData.rewardPercentage = rewardPercentage;
+
     // Ensure unique slug (append suffix if exists)
     let baseSlug = productData.slug;
     let uniqueSlug = baseSlug;
@@ -177,6 +183,17 @@ export const createProduct = async (productData) => {
 };
 
 export const updateProduct = async (id, updateData) => {
+    // Blank reward % clears the field so the global default applies.
+    if (Object.prototype.hasOwnProperty.call(updateData, 'rewardPercentage')) {
+        const rewardPercentage = normalizeRewardPercentage(updateData.rewardPercentage);
+        if (rewardPercentage === undefined) {
+            delete updateData.rewardPercentage;
+            updateData.$unset = { rewardPercentage: 1 };
+        } else {
+            updateData.rewardPercentage = rewardPercentage;
+        }
+    }
+
     const product = await Product.findByIdAndUpdate(id, updateData, {
         new: true,
         runValidators: true

@@ -5,7 +5,25 @@ export const successfulRewardPaymentFilter = {
     ]
 };
 
-export const isSuccessfulRewardOrder = ({ status, paymentStatus, paymentMethod }) => {
+// Turns a product's stored/submitted reward % into a number, or undefined when
+// it is blank (null, '', 'null', 'undefined') so the global default applies.
+export const normalizeRewardPercentage = (value) => {
+    if (value === undefined || value === null) return undefined;
+    if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (trimmed === '' || trimmed === 'null' || trimmed === 'undefined') return undefined;
+    }
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < 0 || n > 100) return undefined;
+    return n;
+};
+
+export const resolveRewardPercentage = (productPercentage, defaultPercentage) => {
+    const normalized = normalizeRewardPercentage(productPercentage);
+    return normalized === undefined ? defaultPercentage : normalized;
+};
+
+export const isSuccessfulRewardOrder =({ status, paymentStatus, paymentMethod }) => {
     if (!['DELIVERED', 'COMPLETED'].includes(status)) return false;
     if (paymentStatus === 'PAID') return true;
     return ['COD', 'POSTPAID'].includes(String(paymentMethod || '').toUpperCase());

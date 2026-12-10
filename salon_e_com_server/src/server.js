@@ -1,5 +1,12 @@
+import dns from "node:dns";
 import dotenv from "dotenv";
 dotenv.config();
+
+// Local dev: some machines run a local DNS stub (127.0.0.1) that refuses SRV
+// lookups, which breaks mongodb+srv:// URIs. Use public resolvers instead.
+if (!process.env.VERCEL) {
+   dns.setServers(["8.8.8.8", "1.1.1.1"]);
+}
 // Forced restart to pick up .env changes
 
 import express from "express";
