@@ -19,7 +19,7 @@ const CategoriesSection = ({ categories, loading, onAction }) => {
                     </div>
                     <div className="flex gap-4 md:gap-6 overflow-x-auto pb-4 md:pb-0 scrollbar-hide -mx-4 px-4 md:mx-0 md:px-0">
                         {[...Array(6)].map((_, i) => (
-                            <div key={i} className="shrink-0 w-[140px] md:w-[180px] aspect-square bg-neutral-50 animate-pulse rounded-2xl" />
+                            <div key={i} className="shrink-0 w-[110px] md:w-[130px] aspect-square bg-neutral-50 animate-pulse rounded-lg" />
                         ))}
                     </div>
                 </div>
@@ -30,7 +30,7 @@ const CategoriesSection = ({ categories, loading, onAction }) => {
     if (categories.length === 0 && !loading) return null;
 
     return (
-        <section className="py-6 border-b border-neutral-100 bg-white overflow-hidden">
+        <section className="py-8 md:py-10 bg-white overflow-hidden">
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
                 <SectionHeader
                     icon={Sparkles}
@@ -41,38 +41,48 @@ const CategoriesSection = ({ categories, loading, onAction }) => {
                     onAction={onAction}
                 />
 
-                <div className="flex items-start gap-2 md:gap-6 overflow-x-auto scrollbar-hide">
+                <div className="flex items-start gap-3 md:gap-5 overflow-x-auto scrollbar-hide pb-2">
                     {categories.map((cat, i) => (
                         <button
                             key={i}
+                            type="button"
                             onClick={() => cat.onSelect()}
-                            className="shrink-0 w-[100px] md:w-[120px] group"
+                            className="shrink-0 w-[110px] md:w-[130px] flex flex-col self-start group text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-primary rounded-lg"
                         >
-                            <div className="relative aspect-square rounded-md md:rounded-lg overflow-hidden mb-1 bg-neutral-50 border border-neutral-100 group-hover:border-primary/20 transition-all duration-300">
-                                <img
-                                    src={cat.image || 'https://images.unsplash.com/photo-1560066984-138dadb4c035?w=200&auto=format&fit=crop&q=60'}
-                                    alt={cat.name}
-                                    className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110"
-                                />
-                                <div className="absolute inset-0 bg-linear-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-end justify-center p-4">
-                                    <span className="text-white text-[10px] font-bold uppercase tracking-widest translate-y-2 group-hover:translate-y-0 transition-transform duration-300">Explore</span>
+                            {/* Framed tile, like a classic photo mat */}
+                            <div className="rounded-lg bg-white p-1.5 border border-primary-muted/60 shadow-sm group-hover:shadow-md group-hover:border-primary/40 transition-[box-shadow,border-color] duration-200">
+                                <div className="relative aspect-square rounded-md overflow-hidden bg-background-secondary">
+                                    <img
+                                        src={cat.image || 'https://images.unsplash.com/photo-1560066984-138dadb4c035?w=200&auto=format&fit=crop&q=60'}
+                                        alt={cat.name}
+                                        loading="lazy"
+                                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105 motion-reduce:transition-none"
+                                    />
+                                    <div className="absolute inset-x-0 bottom-0 h-1/2 bg-linear-to-t from-black/45 to-transparent" />
+                                    <span className="absolute bottom-2 left-0 right-0 text-center text-white text-[9px] font-bold uppercase tracking-[0.2em]">
+                                        Explore
+                                    </span>
                                 </div>
                             </div>
-                            <h3 className="text-sm font-bold text-neutral-900 group-hover:text-primary transition-colors text-center capitalize tracking-tight px-1 line-clamp-2">{cat.name}</h3>
+                            <h3 className="font-display mt-2 text-sm md:text-base font-semibold text-foreground group-hover:text-primary transition-colors duration-200 text-center capitalize line-clamp-2">
+                                {cat.name}
+                            </h3>
                         </button>
                     ))}
-                    <div
-                        className="shrink-0 w-[100px] md:w-[120px] group"
+                    <button
+                        type="button"
+                        onClick={() => navigate(`/products`)}
+                        className="shrink-0 w-[110px] md:w-[130px] flex flex-col self-start group cursor-pointer focus-visible:outline-2 focus-visible:outline-primary rounded-lg"
                     >
-                        <div className="relative aspect-square flex items-center justify-center">
-                            <button
-                                onClick={() => navigate(`/products`)}
-                                className="shrink-0 w-12 h-12 rounded-full bg-white border border-neutral-100 flex items-center justify-center text-primary shadow-sm hover:bg-primary hover:text-white transition-all duration-300"
-                            >
-                                <ArrowRight size={20} />
-                            </button>
+                        <div className="rounded-lg border border-dashed border-primary/40 bg-background-secondary/60 p-1.5 group-hover:bg-background-secondary transition-colors duration-200">
+                        <div className="aspect-square flex flex-col items-center justify-center gap-2">
+                            <span className="w-10 h-10 rounded-full bg-white border border-primary-muted flex items-center justify-center text-primary shadow-sm group-hover:bg-primary group-hover:text-white transition-colors duration-200">
+                                <ArrowRight size={18} />
+                            </span>
+                            <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-foreground-secondary">All Products</span>
                         </div>
-                    </div>
+                        </div>
+                    </button>
                 </div>
             </div>
         </section>

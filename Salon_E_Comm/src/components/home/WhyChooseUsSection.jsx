@@ -33,8 +33,8 @@ export default function WhyChooseUsSection() {
                     <div className="hidden sm:block h-px flex-1 bg-neutral-200" />
                     <div className="flex items-center gap-2">
                         <span className="text-pink-300">◆</span>
-                        <h2 className="text-2xl md:text-3xl font-bold text-neutral-800 whitespace-nowrap">
-                            Why Choose US
+                        <h2 className="font-display text-2xl md:text-[2rem] font-semibold text-neutral-800 whitespace-nowrap">
+                            Why Choose Us
                         </h2>
                         <span className="text-pink-300">◆</span>
                     </div>

@@ -4,6 +4,9 @@
 
 @theme inline {
 
+  /* Classic serif for homepage display headings (class: font-display) */
+  --font-display: "Playfair Display", Georgia, "Times New Roman", serif;
+
   /* ========== BACKGROUNDS ========== */
 
   --color-background: #f7f3f3;
@@ -306,4 +309,30 @@ textarea {
 
   --sidebar-ring: hsl(217.2 91.2% 59.8%);
 
+}
+/* Hero carousel: dash fills over the slide's display time */
+@keyframes hero-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+.hero-progress {
+  animation-name: hero-progress;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+/* Hero carousel slide movement */
+@keyframes hero-in-from-right { from { transform: translateX(100%); } to { transform: translateX(0); } }
+@keyframes hero-in-from-left { from { transform: translateX(-100%); } to { transform: translateX(0); } }
+@keyframes hero-out-to-left { from { transform: translateX(0); } to { transform: translateX(-100%); } }
+@keyframes hero-out-to-right { from { transform: translateX(0); } to { transform: translateX(100%); } }
+
+.hero-slide-in-right { animation: hero-in-from-right 700ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.hero-slide-in-left { animation: hero-in-from-left 700ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.hero-slide-out-left { animation: hero-out-to-left 700ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.hero-slide-out-right { animation: hero-out-to-right 700ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-slide-in-right, .hero-slide-in-left, .hero-slide-out-left, .hero-slide-out-right { animation: none; }
 }
