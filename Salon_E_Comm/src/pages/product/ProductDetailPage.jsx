@@ -229,7 +229,9 @@ export default function ProductDetailPage() {
               <h1 className="text-3xl md:text-4xl font-bold text-foreground leading-tight capitalize">{product.name}</h1>
 
               <div className="flex flex-wrap items-center gap-2 text-xs font-bold uppercase tracking-wider">
-                <span className="px-3 py-1 bg-background-secondary text-muted-foreground rounded-lg">{product.category}</span>
+                {product.category && product.category.trim().toLowerCase() !== 'uncategorized' && (
+                  <span className="px-3 py-1 bg-background-secondary text-muted-foreground rounded-lg">{product.category}</span>
+                )}
                 {product.subcategory && (
                   <span className="px-3 py-1 bg-background-secondary text-muted-foreground rounded-lg">{product.subcategory}</span>
                 )}

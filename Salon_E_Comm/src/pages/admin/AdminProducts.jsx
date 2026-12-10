@@ -357,9 +357,11 @@ export default function AdminProducts() {
                                         </td>
                                         <td className="px-6 py-5">
                                             <div className="flex flex-col gap-1.5">
-                                                <span className="text-[10px] font-black text-primary uppercase tracking-widest bg-primary/10 px-2 py-1 rounded-md border border-primary-muted w-fit">
-                                                    {p.category || 'GENERAL'}
-                                                </span>
+                                                {p.category && p.category.trim().toLowerCase() !== 'uncategorized' && (
+                                                    <span className="text-[10px] font-black text-primary uppercase tracking-widest bg-primary/10 px-2 py-1 rounded-md border border-primary-muted w-fit">
+                                                        {p.category}
+                                                    </span>
+                                                )}
                                                 <div className="flex items-center gap-2">
                                                     <span className={cn(
                                                         "text-sm font-black tracking-tighter",

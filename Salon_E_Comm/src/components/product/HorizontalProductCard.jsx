@@ -33,7 +33,10 @@ const HorizontalProductCard = ({ product, index }) => {
             <div className="w-2/3 p-2 px-3 flex flex-col justify-between">
                 <div className="space-y-1">
                     <p className="text-xs font-semibold text-foreground-muted border border-neutral-100 w-fit rounded uppercase tracking-wider">
-                        {product.category?.name || product.category || 'Professional'}
+                        {(() => {
+                            const name = product.category?.name || product.category;
+                            return name && String(name).trim().toLowerCase() !== 'uncategorized' ? name : 'Professional';
+                        })()}
                     </p>
                     <h3 className="text-lg leading-tight font-bold text-neutral-900 line-clamp-2 min-h-[44px]">
                         {product.name}
