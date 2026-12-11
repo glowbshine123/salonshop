@@ -871,7 +871,7 @@ export default function AdminAgents() {
                                         <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full -mr-16 -mt-16 blur-2xl group-hover:bg-white/20 transition-all"></div>
                                         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                                             <p className="text-[10px] font-black text-primary-muted/70 uppercase tracking-[0.2em]">
-                                                Available Payable Balance · {settlementSummary?.month || settlementMonth}
+                                                Unsettled Commission · {settlementSummary?.month || settlementMonth}
                                             </p>
                                             <label className="flex items-center gap-2 text-[9px] font-black uppercase tracking-widest text-white">
                                                 <Calendar size={13} />
@@ -892,7 +892,10 @@ export default function AdminAgents() {
                                             <h4 className="text-4xl font-black tracking-tighter leading-none italic">
                                                 {settlementLoading
                                                     ? '...'
-                                                    : Number(settlementSummary?.availablePayableBalance || 0).toLocaleString('en-IN')}
+                                                    : Number(settlementSummary?.unsettledAmount || 0).toLocaleString('en-IN', {
+                                                        minimumFractionDigits: 2,
+                                                        maximumFractionDigits: 2
+                                                    })}
                                             </h4>
                                         </div>
                                         {settlementSummary && (
@@ -902,8 +905,11 @@ export default function AdminAgents() {
                                                     <p className="mt-1 text-xs font-black">₹{Number(settlementSummary.totalEarned || 0).toLocaleString('en-IN')}</p>
                                                 </div>
                                                 <div>
-                                                    <p className="text-[8px] font-bold uppercase tracking-widest text-primary-muted/70">Unsettled</p>
-                                                    <p className="mt-1 text-xs font-black">₹{Number(settlementSummary.unsettledAmount || 0).toLocaleString('en-IN')}</p>
+                                                    <p className="text-[8px] font-bold uppercase tracking-widest text-primary-muted/70">Available to settle</p>
+                                                    <p className="mt-1 text-xs font-black">₹{Number(settlementSummary.availablePayableBalance || 0).toLocaleString('en-IN', {
+                                                        minimumFractionDigits: 2,
+                                                        maximumFractionDigits: 2
+                                                    })}</p>
                                                 </div>
                                                 <div>
                                                     <p className="text-[8px] font-bold uppercase tracking-widest text-primary-muted/70">Already settled</p>
