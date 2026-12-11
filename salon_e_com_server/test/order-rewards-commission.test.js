@@ -5,7 +5,10 @@ import {
     isPrepaidRewardProgressOrder,
     shouldLockOrderRewards
 } from '../src/v1/utils/reward.util.js';
-import { summarizeCommissionLedger } from '../src/v1/services/commission.service.js';
+import {
+    summarizeCommissionLedger,
+    summarizeCurrentMonthPendingCommissions
+} from '../src/v1/services/commission.service.js';
 
 test('prepaid rewards require successful payment while COD earns directly after delivery', () => {
     assert.equal(isSuccessfulRewardOrder({
@@ -75,4 +78,53 @@ test('commission balances separate available, pending, settled, reversed, and li
     assert.deepEqual(summary.availableByMonth, [
         { month: '2026-11', amount: 100, points: 100 }
     ]);
+});
+
+test('current-month agent earnings come from pending ledger credits, not stale profile totals', () => {
+    const earnings = summarizeCurrentMonthPendingCommissions([
+        { agentId: 'agent-1', amount: 20.25, status: 'PENDING' },
+        { agentId: 'agent-1', amount: 4.5, status: 'PENDING', transactionType: 'CREDIT' },
+        { agentId: 'agent-1', amount: 100, status: 'SETTLED', transactionType: 'CREDIT' },
+        { agentId: 'agent-1', amount: 10, status: 'PENDING', transactionType: 'REVERSAL' },
+        { agentId: 'agent-2', amount: 50, status: 'CANCELLED', transactionType: 'CREDIT' }
+    ]);
+
+    assert.equal(earnings.get('agent-1'), 24.75);
+    assert.equal(earnings.has('agent-2'), false);
+});
+
+test('commission ledger and current-month earnings do not count duplicate order credits twice', () => {
+    const duplicateCredits = [
+        {
+            agentId: 'agent-1',
+            orderId: 'order-1',
+            amount: 2,
+            pointsCredited: 2,
+            month: '2026-12',
+            status: 'PENDING',
+            transactionType: 'CREDIT'
+        },
+        {
+            agentId: 'agent-1',
+            orderId: 'order-1',
+            amount: 2,
+            pointsCredited: 2,
+            month: '2026-12',
+            status: 'PENDING',
+            transactionType: 'CREDIT'
+        }
+    ];
+
+    const summary = summarizeCommissionLedger({
+        agentId: 'agent-1',
+        asOf: new Date(2026, 11, 11),
+        transactions: duplicateCredits,
+        settlements: []
+    });
+    assert.equal(summary.pending, 2);
+    assert.equal(summary.pendingPoints, 2);
+    assert.equal(summary.lifetimeCommission, 2);
+
+    const earnings = summarizeCurrentMonthPendingCommissions(duplicateCredits);
+    assert.equal(earnings.get('agent-1'), 2);
 });

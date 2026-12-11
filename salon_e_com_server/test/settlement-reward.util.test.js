@@ -11,6 +11,7 @@ import {
     isValidSettlementMonth,
     isValidTransactionId,
     roundCurrency,
+    summarizeCommissionMonth,
     summarizePendingCommissionEntries,
     buildUnsettledCommissionSummary
 } from '../src/v1/utils/settlement.util.js';
@@ -84,14 +85,60 @@ test('automated settlements retry confirmed failures but not admin rejections or
 
 test('commission settlement metrics count credits and orders without counting reversals', () => {
     assert.deepEqual(summarizePendingCommissionEntries([
-        { amount: 120, orderId: 'order-1', transactionType: 'CREDIT' },
-        { amount: 80, orderId: 'order-2', transactionType: 'CREDIT' },
-        { amount: -80, orderId: 'order-2', transactionType: 'REVERSAL' }
+        { amount: 120, orderId: 'order-1', transactionType: 'CREDIT', status: 'PENDING' },
+        { amount: 80, orderId: 'order-2', transactionType: 'CREDIT', status: 'PENDING' },
+        { amount: -80, orderId: 'order-2', transactionType: 'REVERSAL', status: 'PENDING' }
     ]), {
         amount: 120,
         totalCommissions: 2,
-        totalOrders: 2
+        totalOrders: 2,
+        duplicateCommissionEntries: 0
     });
+});
+
+test('duplicate commission entries are counted once and block settlement pending reconciliation', () => {
+    const ledger = summarizeCommissionMonth([
+        {
+            agentId: 'agent-1',
+            orderId: 'order-1',
+            amount: 2,
+            status: 'PENDING',
+            createdAt: new Date('2026-12-01T10:00:00Z')
+        },
+        {
+            agentId: 'agent-1',
+            orderId: 'order-1',
+            amount: 2,
+            status: 'PENDING',
+            createdAt: new Date('2026-12-01T10:01:00Z')
+        },
+        {
+            agentId: 'agent-1',
+            orderId: 'order-2',
+            amount: -5,
+            status: 'PENDING',
+            transactionType: 'REVERSAL'
+        }
+    ]);
+
+    assert.equal(ledger.unsettledAmount, -3);
+    assert.equal(ledger.totalCommissions, 1);
+    assert.equal(ledger.totalOrders, 1);
+    assert.equal(ledger.duplicateCommissionEntries, 1);
+
+    const summary = buildUnsettledCommissionSummary({
+        agentId: 'agent-1',
+        month: '2026-12',
+        ledger,
+        asOf: new Date(2026, 11, 11)
+    });
+    assert.equal(summary.reconciliationRequired, true);
+    assert.equal(summary.availablePayableBalance, 0);
+    assert.equal(summary.canSettle, false);
+    assert.equal(
+        summary.message,
+        'Duplicate commission entries were found and require reconciliation. Commissions for 2026-12 are not payable until the month closes.'
+    );
 });
 
 test('commission summary reports earned and settled ledger amounts without making them payable twice', () => {
@@ -150,6 +197,41 @@ test('commission summary identifies stale settlement snapshots and processing pa
     assert.equal(processing.processingAmount, 100);
     assert.equal(processing.availablePayableBalance, 0);
     assert.equal(processing.message, 'A payout is already processing for this month.');
+});
+
+test('commission summary explains when the selected month has no eligible entries', () => {
+    const summary = buildUnsettledCommissionSummary({
+        agentId: 'agent-1',
+        month: '2026-11',
+        ledger: {}
+    });
+
+    assert.equal(summary.totalEarned, 0);
+    assert.equal(summary.totalCommissions, 0);
+    assert.equal(summary.availablePayableBalance, 0);
+    assert.equal(summary.message, 'No eligible commission entries were found for 2026-11.');
+});
+
+test('open-month commissions are visible but not payable until the month closes', () => {
+    const summary = buildUnsettledCommissionSummary({
+        agentId: 'agent-1',
+        month: '2026-12',
+        ledger: {
+            totalEarned: 60.9,
+            totalCommissions: 14,
+            totalOrders: 14,
+            unsettledAmount: 60.9,
+            pendingEntryCount: 14,
+            pendingOrders: 14
+        },
+        asOf: new Date(2026, 11, 11)
+    });
+
+    assert.equal(summary.totalEarned, 60.9);
+    assert.equal(summary.unsettledAmount, 60.9);
+    assert.equal(summary.availablePayableBalance, 0);
+    assert.equal(summary.canSettle, false);
+    assert.equal(summary.message, 'Commissions for 2026-12 are not payable until the month closes.');
 });
 
 test('reward wallet totals use ledger-derived and transaction-derived values', () => {

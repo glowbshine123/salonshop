@@ -7,6 +7,7 @@ import { isSuccessfulRewardOrder } from '../utils/reward.util.js';
 import {
     isClosedSettlementMonth,
     roundCurrency,
+    deduplicateCommissionEntries,
     summarizePendingCommissionEntries
 } from '../utils/settlement.util.js';
 
@@ -216,14 +217,33 @@ export const deductCommission = async (order) => {
 export const getCommissionBalanceSummary = async (agentId) => {
     const [transactions, settlements] = await Promise.all([
         CommissionTransaction.find({ agentId })
-            .select('amount pointsCredited pointsReversed month status transactionType').lean(),
+            .select('agentId orderId amount pointsCredited pointsReversed month status transactionType').lean(),
         Settlement.find({ agentId, status: 'paid' }).select('amount month').lean()
     ]);
 
     return summarizeCommissionLedger({ agentId, transactions, settlements });
 };
 
+export const summarizeCurrentMonthPendingCommissions = (transactions = []) => {
+    const earnings = new Map();
+    const { transactions: uniqueTransactions } = deduplicateCommissionEntries(transactions);
+
+    for (const transaction of uniqueTransactions) {
+        if (transaction.status !== 'PENDING' || transaction.transactionType === 'REVERSAL') continue;
+        const agentId = transaction.agentId?.toString();
+        if (!agentId) continue;
+
+        earnings.set(
+            agentId,
+            roundCurrency((earnings.get(agentId) || 0) + Number(transaction.amount || 0))
+        );
+    }
+
+    return earnings;
+};
+
 export const summarizeCommissionLedger = ({ agentId, transactions, settlements, asOf = new Date() }) => {
+    const { transactions: uniqueTransactions } = deduplicateCommissionEntries(transactions);
     const summary = {
         agentId,
         available: 0,
@@ -240,11 +260,11 @@ export const summarizeCommissionLedger = ({ agentId, transactions, settlements, 
     };
     const byMonth = new Map();
     const settledMonths = new Set(settlements.map((settlement) => settlement.month).filter(Boolean));
-    const activeReversalOrderIds = new Set(transactions
+    const activeReversalOrderIds = new Set(uniqueTransactions
         .filter((transaction) => transaction.transactionType === 'REVERSAL' && transaction.status !== 'CANCELLED')
         .map((transaction) => transaction.orderId?.toString()));
 
-    for (const transaction of transactions) {
+    for (const transaction of uniqueTransactions) {
         const points = transaction.transactionType === 'REVERSAL'
             ? -(transaction.pointsReversed || Math.round(Math.abs(transaction.amount)))
             : transaction.pointsCredited || Math.round(transaction.amount);

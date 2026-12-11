@@ -15,6 +15,7 @@ import {
     getPreviousSettlementMonth,
     roundCurrency,
     summarizePendingCommissionEntries,
+    summarizeCommissionMonth,
     buildUnsettledCommissionSummary
 } from '../utils/settlement.util.js';
 
@@ -47,11 +48,21 @@ export const processMonthlySettlement = async (manualMonth = null) => {
 
     for (const agent of agents) {
         try {
-            const pendingTransactions = await CommissionTransaction.find({
+            const monthTransactions = await CommissionTransaction.find({
                 agentId: agent._id,
-                month: targetMonth,
-                status: 'PENDING'
-            }).select('amount orderId transactionType');
+                month: targetMonth
+            }).select('agentId orderId amount status transactionType createdAt');
+            const monthLedger = summarizeCommissionMonth(monthTransactions);
+            if (monthLedger.duplicateCommissionEntries > 0) {
+                console.error(
+                    `Duplicate commission entries for agent ${agent._id}, month ${targetMonth}; payout skipped.`
+                );
+                results.failed++;
+                continue;
+            }
+            const pendingTransactions = monthTransactions.filter(
+                (transaction) => transaction.status === 'PENDING'
+            );
 
             if (pendingTransactions.length === 0) {
                 results.skipped++;
@@ -277,85 +288,15 @@ async function recordPayoutRejection(settlementId, note) {
 export const getUnsettledCommissionSummary = async (agentId, month = getPreviousSettlementMonth()) => {
     if (!mongoose.isValidObjectId(agentId)) throw new Error('A valid agent ID is required.');
     if (!isValidSettlementMonth(month)) throw new Error('Settlement month must use YYYY-MM format.');
-    if (!isClosedSettlementMonth(month)) throw new Error('Only closed months can be settled.');
 
     const agent = await User.findOne({ _id: agentId, role: 'AGENT' }).select('_id').lean();
     if (!agent) throw new Error('Agent not found.');
 
-    const [ledger = {}] = await CommissionTransaction.aggregate([
-        { $match: { agentId: new mongoose.Types.ObjectId(agentId), month } },
-        {
-            $group: {
-                _id: null,
-                unsettledAmount: {
-                    $sum: { $cond: [{ $eq: ['$status', 'PENDING'] }, '$amount', 0] }
-                },
-                processingAmount: {
-                    $sum: { $cond: [{ $eq: ['$status', 'PROCESSING'] }, '$amount', 0] }
-                },
-                settledCommissionAmount: {
-                    $sum: {
-                        $cond: [{
-                            $and: [
-                                { $eq: ['$status', 'SETTLED'] },
-                                { $ne: [{ $ifNull: ['$transactionType', 'CREDIT'] }, 'REVERSAL'] }
-                            ]
-                        }, '$amount', 0]
-                    }
-                },
-                totalEarned: {
-                    $sum: {
-                        $cond: [{
-                            $and: [
-                                { $in: ['$status', ['PENDING', 'PROCESSING', 'SETTLED']] },
-                                { $ne: [{ $ifNull: ['$transactionType', 'CREDIT'] }, 'REVERSAL'] }
-                            ]
-                        }, '$amount', 0]
-                    }
-                },
-                totalCommissions: {
-                    $sum: {
-                        $cond: [{
-                            $and: [
-                                { $in: ['$status', ['PENDING', 'PROCESSING', 'SETTLED']] },
-                                { $ne: [{ $ifNull: ['$transactionType', 'CREDIT'] }, 'REVERSAL'] }
-                            ]
-                        }, 1, 0]
-                    }
-                },
-                orderIds: {
-                    $addToSet: {
-                        $cond: [{
-                            $and: [
-                                { $in: ['$status', ['PENDING', 'PROCESSING', 'SETTLED']] },
-                                { $ne: [{ $ifNull: ['$transactionType', 'CREDIT'] }, 'REVERSAL'] }
-                            ]
-                        }, '$orderId', null]
-                    }
-                },
-                pendingEntryCount: {
-                    $sum: { $cond: [{ $eq: ['$status', 'PENDING'] }, 1, 0] }
-                },
-                pendingOrderIds: {
-                    $addToSet: {
-                        $cond: [{ $eq: ['$status', 'PENDING'] }, '$orderId', null]
-                    }
-                }
-            }
-        },
-        {
-            $project: {
-                unsettledAmount: 1,
-                processingAmount: 1,
-                settledCommissionAmount: 1,
-                totalEarned: 1,
-                totalCommissions: 1,
-                pendingEntryCount: 1,
-                totalOrders: { $size: { $setDifference: ['$orderIds', [null]] } },
-                pendingOrders: { $size: { $setDifference: ['$pendingOrderIds', [null]] } }
-            }
-        }
-    ]);
+    const commissionTransactions = await CommissionTransaction.find({
+        agentId: new mongoose.Types.ObjectId(agentId),
+        month
+    }).select('orderId amount status transactionType createdAt').lean();
+    const ledger = summarizeCommissionMonth(commissionTransactions);
     const settlement = await Settlement.findOne({ agentId, month }).select(
         'amount totalCommissions totalOrders status settledAt transactionId'
     ).lean();
@@ -407,11 +348,17 @@ export const createManualSettlement = async (data, adminId) => {
                     throw new Error('This transaction ID is already recorded on another settlement.');
                 }
 
-                const pendingTransactions = await CommissionTransaction.find({
+                const monthTransactions = await CommissionTransaction.find({
                     agentId,
-                    month,
-                    status: 'PENDING'
-                }).select('amount orderId transactionType').session(session);
+                    month
+                }).select('agentId orderId amount status transactionType createdAt').session(session);
+                const monthLedger = summarizeCommissionMonth(monthTransactions);
+                if (monthLedger.duplicateCommissionEntries > 0) {
+                    throw new Error('Duplicate commission entries were found and require reconciliation.');
+                }
+                const pendingTransactions = monthTransactions.filter(
+                    (transaction) => transaction.status === 'PENDING'
+                );
                 if (pendingTransactions.length === 0) {
                     throw new Error('No unsettled commissions exist for this agent and month.');
                 }
@@ -583,6 +530,14 @@ export const updateSettlementStatus = async (settlementId, updateData, context =
  */
 async function applySettlementAccounting(agentId, action, month, session, commissionStatus = 'PENDING') {
     if (action === 'paid') {
+        const monthTransactions = await CommissionTransaction.find({ agentId, month })
+            .select('agentId orderId amount status transactionType createdAt')
+            .session(session);
+        const monthLedger = summarizeCommissionMonth(monthTransactions);
+        if (monthLedger.duplicateCommissionEntries > 0) {
+            throw new Error('Duplicate commission entries were found and require reconciliation.');
+        }
+
         const pendingTransactions = await CommissionTransaction.find({
             agentId,
             month,

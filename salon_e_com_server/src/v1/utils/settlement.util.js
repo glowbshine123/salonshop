@@ -70,20 +70,122 @@ export const canTransitionSettlementStatus = (currentStatus, newStatus, {
 
 export const roundCurrency = (amount) => Math.round((Number(amount) + Number.EPSILON) * 100) / 100;
 
+const commissionStatusPriority = {
+    CANCELLED: 0,
+    PENDING: 1,
+    PROCESSING: 2,
+    SETTLED: 3
+};
+
+export const deduplicateCommissionEntries = (transactions = []) => {
+    const entriesByOrder = new Map();
+
+    transactions.forEach((transaction, index) => {
+        const orderId = transaction.orderId?.toString();
+        const agentId = transaction.agentId?.toString() || '';
+        const type = transaction.transactionType === 'REVERSAL' ? 'REVERSAL' : 'CREDIT';
+        const identity = orderId
+            ? `${agentId}:${orderId}:${type}`
+            : `${agentId}:transaction:${transaction._id?.toString() || index}`;
+        const entries = entriesByOrder.get(identity) || [];
+        entries.push(transaction);
+        entriesByOrder.set(identity, entries);
+    });
+
+    const uniqueEntries = [];
+    let duplicateCommissionEntries = 0;
+
+    for (const entries of entriesByOrder.values()) {
+        duplicateCommissionEntries += entries.length - 1;
+        const [canonicalEntry] = entries.sort((left, right) => {
+            const priorityDifference =
+                (commissionStatusPriority[right.status] || 0) -
+                (commissionStatusPriority[left.status] || 0);
+            if (priorityDifference !== 0) return priorityDifference;
+
+            const leftCreatedAt = left.createdAt ? new Date(left.createdAt).getTime() : 0;
+            const rightCreatedAt = right.createdAt ? new Date(right.createdAt).getTime() : 0;
+            return leftCreatedAt - rightCreatedAt;
+        });
+        uniqueEntries.push(canonicalEntry);
+    }
+
+    return { transactions: uniqueEntries, duplicateCommissionEntries };
+};
+
+export const summarizeCommissionMonth = (transactions = []) => {
+    const { transactions: uniqueTransactions, duplicateCommissionEntries } =
+        deduplicateCommissionEntries(transactions);
+    const summary = {
+        unsettledAmount: 0,
+        processingAmount: 0,
+        settledCommissionAmount: 0,
+        totalEarned: 0,
+        totalCommissions: 0,
+        pendingEntryCount: 0,
+        totalOrders: 0,
+        pendingOrders: 0,
+        duplicateCommissionEntries
+    };
+
+    for (const transaction of uniqueTransactions) {
+        const amount = Number(transaction.amount || 0);
+        if (transaction.transactionType === 'REVERSAL') {
+            if (transaction.status === 'PENDING') summary.unsettledAmount += amount;
+            if (transaction.status === 'PROCESSING') summary.processingAmount += amount;
+            continue;
+        }
+
+        if (!['PENDING', 'PROCESSING', 'SETTLED'].includes(transaction.status)) continue;
+        summary.totalEarned += amount;
+        summary.totalCommissions += 1;
+        summary.totalOrders += 1;
+
+        if (transaction.status === 'PENDING') {
+            summary.unsettledAmount += amount;
+            summary.pendingEntryCount += 1;
+            summary.pendingOrders += 1;
+        } else if (transaction.status === 'PROCESSING') {
+            summary.processingAmount += amount;
+        } else if (transaction.status === 'SETTLED') {
+            summary.settledCommissionAmount += amount;
+        }
+    }
+
+    for (const key of [
+        'unsettledAmount',
+        'processingAmount',
+        'settledCommissionAmount',
+        'totalEarned'
+    ]) {
+        summary[key] = roundCurrency(summary[key]);
+    }
+
+    return summary;
+};
+
 export const summarizePendingCommissionEntries = (entries = []) => {
-    const credits = entries.filter((entry) => entry.transactionType !== 'REVERSAL');
+    const summary = summarizeCommissionMonth(entries);
     return {
-        amount: roundCurrency(entries.reduce((sum, entry) => sum + Number(entry.amount || 0), 0)),
-        totalCommissions: credits.length,
-        totalOrders: new Set(credits.map((entry) => entry.orderId?.toString()).filter(Boolean)).size
+        amount: summary.unsettledAmount,
+        totalCommissions: summary.totalCommissions,
+        totalOrders: summary.totalOrders,
+        duplicateCommissionEntries: summary.duplicateCommissionEntries
     };
 };
 
-export const buildUnsettledCommissionSummary = ({ agentId, month, ledger = {}, settlement }) => {
+export const buildUnsettledCommissionSummary = ({
+    agentId,
+    month,
+    ledger = {},
+    settlement,
+    asOf = new Date()
+}) => {
     const amount = roundCurrency(ledger.unsettledAmount || 0);
     const totalEarned = roundCurrency(ledger.totalEarned || 0);
     const totalCommissions = Number(ledger.totalCommissions || 0);
     const totalOrders = Number(ledger.totalOrders || 0);
+    const duplicateCommissionEntries = Number(ledger.duplicateCommissionEntries || 0);
     const alreadySettledAmount = settlement?.status === 'paid'
         ? roundCurrency(settlement.amount || 0)
         : roundCurrency(ledger.settledCommissionAmount || 0);
@@ -93,17 +195,27 @@ export const buildUnsettledCommissionSummary = ({ agentId, month, ledger = {}, s
         [totalCommissions, Number(ledger.pendingEntryCount || 0)].includes(Number(settlement.totalCommissions || 0)) &&
         [totalOrders, Number(ledger.pendingOrders || 0)].includes(Number(settlement.totalOrders || 0))
     );
-    const reconciliationRequired = !settlementSnapshotMatches;
-    const canSettle = amount > 0 && !settledOrProcessing && !reconciliationRequired;
+    const monthClosed = isClosedSettlementMonth(month, asOf);
+    const reconciliationRequired = duplicateCommissionEntries > 0 || !settlementSnapshotMatches;
+    const canSettle = amount > 0 && monthClosed && !settledOrProcessing && !reconciliationRequired;
     let message = null;
-    if (reconciliationRequired) {
+    if (duplicateCommissionEntries > 0) {
+        message = 'Duplicate commission entries were found and require reconciliation.';
+        if (!monthClosed) {
+            message += ` Commissions for ${month} are not payable until the month closes.`;
+        }
+    } else if (reconciliationRequired) {
         message = 'The commission ledger differs from the settlement record and requires reconciliation.';
     } else if (settlement?.status === 'processing') {
         message = 'A payout is already processing for this month.';
     } else if (settlement?.status === 'paid') {
         message = 'This month has already been settled.';
+    } else if (!monthClosed) {
+        message = `Commissions for ${month} are not payable until the month closes.`;
     } else if (amount <= 0) {
-        message = 'This month has no payable commission balance.';
+        message = totalCommissions === 0
+            ? `No eligible commission entries were found for ${month}.`
+            : 'This month has no payable commission balance.';
     }
 
     return {
@@ -116,6 +228,7 @@ export const buildUnsettledCommissionSummary = ({ agentId, month, ledger = {}, s
         unsettledAmount: amount,
         availablePayableBalance: canSettle ? amount : 0,
         processingAmount: roundCurrency(ledger.processingAmount || 0),
+        duplicateCommissionEntries,
         amount,
         canSettle,
         reconciliationRequired,

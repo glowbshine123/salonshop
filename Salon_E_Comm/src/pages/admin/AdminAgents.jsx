@@ -52,6 +52,11 @@ import { cn } from '@/lib/utils';
 import { toast } from 'react-hot-toast';
 import { Button } from '@/components/ui/button';
 
+const getCurrentMonth = () => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+};
+
 export default function AdminAgents() {
     const [agents, setAgents] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -97,6 +102,7 @@ export default function AdminAgents() {
     const [settlementLoading, setSettlementLoading] = useState(false);
     const [settlementSummary, setSettlementSummary] = useState(null);
     const [settlementError, setSettlementError] = useState('');
+    const [settlementMonth, setSettlementMonth] = useState(getCurrentMonth());
     const payoutSummaryRequest = useRef(0);
 
     const generatePassword = () => {
@@ -207,21 +213,13 @@ export default function AdminAgents() {
         }
     };
 
-    const openPayoutModal = async (agent) => {
-        setSelectedAgentForPayout(agent);
+    const loadSettlementSummary = async (agent, month) => {
         const requestId = ++payoutSummaryRequest.current;
         setSettlementSummary(null);
         setSettlementError('');
-        setPayoutData({
-            transactionId: '',
-            payoutMethod: 'upi',
-            notes: '',
-            paymentVerified: false
-        });
-        setShowSettlementModal(true);
         setSettlementLoading(true);
         try {
-            const response = await adminAPI.getUnsettledCommissionSummary({ agentId: agent._id });
+            const response = await adminAPI.getUnsettledCommissionSummary({ agentId: agent._id, month });
             if (requestId === payoutSummaryRequest.current) setSettlementSummary(response.data);
         } catch (error) {
             if (requestId === payoutSummaryRequest.current) {
@@ -230,6 +228,27 @@ export default function AdminAgents() {
         } finally {
             if (requestId === payoutSummaryRequest.current) setSettlementLoading(false);
         }
+    };
+
+    const openPayoutModal = async (agent) => {
+        setSelectedAgentForPayout(agent);
+        const month = getCurrentMonth();
+        setSettlementMonth(month);
+        setPayoutData({
+            transactionId: '',
+            payoutMethod: 'upi',
+            notes: '',
+            paymentVerified: false
+        });
+        setShowSettlementModal(true);
+        await loadSettlementSummary(agent, month);
+    };
+
+    const handleSettlementMonthChange = (event) => {
+        const month = event.target.value;
+        if (!month || !selectedAgentForPayout) return;
+        setSettlementMonth(month);
+        loadSettlementSummary(selectedAgentForPayout, month);
     };
 
     const handleProcessPayout = async (e) => {
@@ -850,9 +869,24 @@ export default function AdminAgents() {
 
                                     <div className="p-6 bg-primary rounded-lg text-white shadow-xl shadow-primary/20 group relative overflow-hidden">
                                         <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full -mr-16 -mt-16 blur-2xl group-hover:bg-white/20 transition-all"></div>
-                                        <p className="text-[10px] font-black text-primary-muted/70 uppercase tracking-[0.2em] mb-2">
-                                            Available Payable Balance · {settlementSummary?.month || 'Previous Closed Month'}
-                                        </p>
+                                        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                                            <p className="text-[10px] font-black text-primary-muted/70 uppercase tracking-[0.2em]">
+                                                Available Payable Balance · {settlementSummary?.month || settlementMonth}
+                                            </p>
+                                            <label className="flex items-center gap-2 text-[9px] font-black uppercase tracking-widest text-white">
+                                                <Calendar size={13} />
+                                                <span>Selected month</span>
+                                                <input
+                                                    aria-label="Selected commission month"
+                                                    type="month"
+                                                    value={settlementMonth}
+                                                    max={getCurrentMonth()}
+                                                    onChange={handleSettlementMonthChange}
+                                                    disabled={settlementLoading}
+                                                    className="min-w-0 rounded-md border border-white/30 bg-white/10 px-2 py-1 text-[10px] font-bold text-white"
+                                                />
+                                            </label>
+                                        </div>
                                         <div className="flex items-baseline gap-2">
                                             <span className="text-xs font-bold text-primary-muted/70">₹</span>
                                             <h4 className="text-4xl font-black tracking-tighter leading-none italic">
