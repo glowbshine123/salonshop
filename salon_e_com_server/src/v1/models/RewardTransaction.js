@@ -5,7 +5,7 @@ const rewardTransactionSchema = new mongoose.Schema({
     orderId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order' },
     type: {
         type: String,
-        enum: ['REWARD_EARNED', 'REWARD_REDEEMED', 'REWARD_EXPIRED', 'REWARD_LOCKED', 'REWARD_UNLOCKED'],
+        enum: ['REWARD_EARNED', 'REWARD_REDEEMED', 'REWARD_REDEMPTION_REFUNDED', 'REWARD_REVERSED', 'REWARD_EXPIRED', 'REWARD_LOCKED', 'REWARD_UNLOCKED'],
         required: true
     },
     amount: { type: Number, required: true },

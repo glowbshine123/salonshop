@@ -1,23 +1,49 @@
+import mongoose from 'mongoose';
+import Order from '../models/Order.js';
 import CommissionTransaction from '../models/CommissionTransaction.js';
 import User from '../models/User.js';
+import Settlement from '../models/Settlement.js';
+import { isSuccessfulRewardOrder } from '../utils/reward.util.js';
+import { isClosedSettlementMonth, roundCurrency } from '../utils/settlement.util.js';
+
+const refreshUnclaimedSettlement = async (agentId, month, session) => {
+    const settlement = await Settlement.findOne({ agentId, month }).session(session);
+    if (!settlement || ['processing', 'paid'].includes(settlement.status)) return;
+
+    const pendingTransactions = await CommissionTransaction.find({
+        agentId,
+        month,
+        status: 'PENDING'
+    }).select('amount orderId').session(session);
+    const amount = roundCurrency(
+        pendingTransactions.reduce((sum, transaction) => sum + transaction.amount, 0)
+    );
+    const totalOrders = new Set(
+        pendingTransactions.map((transaction) => transaction.orderId.toString())
+    ).size;
+    const previousStatus = settlement.status;
+
+    settlement.amount = amount > 0 ? amount : 0;
+    settlement.totalCommissions = pendingTransactions.length;
+    settlement.totalOrders = totalOrders;
+    if (pendingTransactions.length === 0 || amount <= 0) {
+        if (settlement.status === 'pending') settlement.status = 'cancelled';
+    } else if (settlement.status === 'cancelled') {
+        settlement.status = 'pending';
+    }
+    if (previousStatus !== settlement.status) {
+        settlement.statusHistory.push({
+            status: settlement.status,
+            source: 'system',
+            note: 'Settlement snapshot refreshed from the commission ledger.'
+        });
+    }
+    await settlement.save({ session });
+};
 
 export const calculateCommission = async (order) => {
-    if (!order.agentId || order.commissionCalculated || (order.status !== 'COMPLETED' && order.status !== 'DELIVERED' && order.status !== 'PAID')) {
+    if (!order.agentId || !isSuccessfulRewardOrder(order)) {
         return null;
-    }
-
-    const rewardService = await import('./reward.service.js');
-    const deliveredCount = await rewardService.getDeliveredOrderCount(order.customerId, order._id);
-    const isFirstOrder = deliveredCount === 0;
-
-    const existingTransaction = await CommissionTransaction.findOne({
-        orderId: order._id,
-        status: { $ne: 'CANCELLED' }
-    });
-    if (existingTransaction) {
-        order.commissionCalculated = true;
-        await order.save();
-        return existingTransaction;
     }
 
     const agent = await User.findById(order.agentId);
@@ -31,37 +57,68 @@ export const calculateCommission = async (order) => {
 
     const now = new Date();
     const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-
-    const transaction = await CommissionTransaction.create({
-        agentId: agent._id,
-        orderId: order._id,
-        amount: amountEarned,
-        month,
-        status: 'PENDING'
-    });
-
     const AgentProfile = (await import('../models/AgentProfile.js')).default;
-    let agentProfile = await AgentProfile.findOne({ userId: agent._id });
+    const session = await mongoose.startSession();
+    let transaction;
+    try {
+        await session.withTransaction(async () => {
+            const existingTransaction = await CommissionTransaction.findOne({
+                orderId: order._id,
+                transactionType: { $ne: 'REVERSAL' }
+            }).session(session);
+            if (existingTransaction) {
+                await Order.updateOne(
+                    { _id: order._id, commissionCalculated: { $ne: true } },
+                    { $set: { commissionCalculated: true } },
+                    { session }
+                );
+                transaction = existingTransaction;
+                return;
+            }
 
-    if (!agentProfile) {
-        agentProfile = new AgentProfile({
-            userId: agent._id,
-            totalEarnings: 0,
-            currentMonthEarnings: 0,
-            points: 0
+            const claimedOrder = await Order.findOneAndUpdate(
+                {
+                    _id: order._id,
+                    commissionCalculated: { $ne: true },
+                    status: { $in: ['DELIVERED', 'COMPLETED'] },
+                    paymentStatus: { $nin: ['FAILED', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CANCELLED'] }
+                },
+                { $set: { commissionCalculated: true } },
+                { new: true, session }
+            );
+            if (!claimedOrder) {
+                transaction = await CommissionTransaction.findOne({
+                    orderId: order._id,
+                    transactionType: { $ne: 'REVERSAL' }
+                }).session(session);
+                return;
+            }
+
+            const [created] = await CommissionTransaction.create([{
+                agentId: agent._id,
+                orderId: order._id,
+                transactionType: 'CREDIT',
+                amount: amountEarned,
+                pointsCredited: Math.round(amountEarned),
+                pointsReversed: 0,
+                month,
+                status: 'PENDING'
+            }], { session });
+            transaction = created;
+
+            await AgentProfile.findOneAndUpdate(
+                { userId: agent._id },
+                {
+                    $setOnInsert: { userId: agent._id },
+                    $inc: { currentMonthEarnings: amountEarned, points: Math.round(amountEarned) }
+                },
+                { upsert: true, new: true, setDefaultsOnInsert: true, session }
+            );
+            await refreshUnclaimedSettlement(agent._id, month, session);
         });
+    } finally {
+        await session.endSession();
     }
-
-    // NOTE: Removed auto-reset logic based on month string lastCommissionMonth.
-    // Resetting currentMonthEarnings now happens ONLY on manual settlement payout.
-
-    agentProfile.currentMonthEarnings = (agentProfile.currentMonthEarnings || 0) + amountEarned;
-    agentProfile.points = (agentProfile.points || 0) + Math.round(amountEarned);
-
-    await agentProfile.save();
-
-    order.commissionCalculated = true;
-    await order.save();
 
     return transaction;
 };
@@ -71,64 +128,168 @@ export const syncAgentStats = async (agentId) => {
     const agentProfile = await AgentProfile.findOne({ userId: agentId });
     if (!agentProfile) return null;
 
-    const now = new Date();
-    const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-
-    // Calculate total from ALL transactions
-    const allTransactions = await CommissionTransaction.find({ agentId });
-
-    const totalEarnings = allTransactions.reduce((sum, t) => sum + t.amount, 0);
-    const monthEarnings = allTransactions
-        .filter(t => t.month === currentMonth && t.status === 'PENDING')
-        .reduce((sum, t) => sum + t.amount, 0);
-
-    const Settlement = (await import('../models/Settlement.js')).default;
-    const paidSettlements = await Settlement.find({ agentId, status: 'paid' });
-    const totalLifetimeSettled = paidSettlements.reduce((sum, s) => sum + s.amount, 0);
-
-    agentProfile.currentMonthEarnings = monthEarnings;
-    agentProfile.totalEarnings = totalLifetimeSettled;
+    const summary = await getCommissionBalanceSummary(agentId);
+    agentProfile.currentMonthEarnings = summary.pending;
+    agentProfile.totalEarnings = summary.lifetimeCommission;
+    agentProfile.points = summary.lifetimePoints;
+    agentProfile.totalSettled = summary.lifetimeSettled;
 
     await agentProfile.save();
     return agentProfile;
 };
 
 export const deductCommission = async (order) => {
-    if (!order.agentId || !order.commissionCalculated) {
-        return null;
+    if (!order?.agentId) return;
+
+    const session = await mongoose.startSession();
+    let deductionAmount = null;
+    let agentToSync = null;
+    try {
+        await session.withTransaction(async () => {
+            const transaction = await CommissionTransaction.findOne({
+                orderId: order._id,
+                transactionType: { $ne: 'REVERSAL' },
+                status: { $in: ['PENDING', 'PROCESSING', 'SETTLED'] }
+            }).session(session);
+            if (!transaction) return;
+            agentToSync = transaction.agentId;
+
+            const reversalExists = await CommissionTransaction.findOne({
+                orderId: order._id,
+                transactionType: 'REVERSAL'
+            }).session(session);
+            if (!reversalExists) {
+                const now = new Date();
+                const reversalStatus = transaction.status === 'PROCESSING' || transaction.status === 'SETTLED'
+                    ? 'PENDING'
+                    : 'CANCELLED';
+                await CommissionTransaction.create([{
+                    agentId: transaction.agentId,
+                    orderId: transaction.orderId,
+                    transactionType: 'REVERSAL',
+                    amount: -transaction.amount,
+                    pointsCredited: 0,
+                    pointsReversed: transaction.pointsCredited || Math.round(transaction.amount),
+                    month: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`,
+                    status: reversalStatus
+                }], { session });
+            }
+
+            if (transaction.status === 'PROCESSING') {
+                await CommissionTransaction.updateOne(
+                    { _id: transaction._id, status: 'PROCESSING' },
+                    { $set: { pointsReversed: transaction.pointsCredited || Math.round(transaction.amount) } },
+                    { session }
+                );
+            } else {
+                const updated = await CommissionTransaction.findOneAndUpdate(
+                    { _id: transaction._id, status: transaction.status },
+                    {
+                        $set: {
+                            status: 'CANCELLED',
+                            pointsReversed: transaction.pointsCredited || Math.round(transaction.amount)
+                        }
+                    },
+                    { new: true, session }
+                );
+                if (!updated) return;
+            }
+            deductionAmount = transaction.amount;
+            await refreshUnclaimedSettlement(transaction.agentId, transaction.month, session);
+            if (transaction.status === 'PROCESSING' || transaction.status === 'SETTLED') {
+                const currentMonth = new Date();
+                await refreshUnclaimedSettlement(
+                    transaction.agentId,
+                    `${currentMonth.getFullYear()}-${String(currentMonth.getMonth() + 1).padStart(2, '0')}`,
+                    session
+                );
+            }
+        });
+    } finally {
+        await session.endSession();
     }
 
-    const transaction = await CommissionTransaction.findOne({
-        orderId: order._id,
-        status: 'PENDING'
-    });
-    if (!transaction || transaction.status !== 'PENDING') {
-        return null;
-    }
-
-    const agent = await User.findById(order.agentId);
-    if (!agent) return null;
-
-    const deductionAmount = transaction.amount;
-
-    const AgentProfile = (await import('../models/AgentProfile.js')).default;
-    const agentProfile = await AgentProfile.findOne({ userId: agent._id });
-
-    if (agentProfile) {
-        agentProfile.currentMonthEarnings = Math.max(
-            0,
-            (agentProfile.currentMonthEarnings || 0) - deductionAmount
-        );
-        await agentProfile.save();
-    }
-
-    transaction.status = 'CANCELLED';
-    await transaction.save();
-
-    order.commissionCalculated = false; // Allow recalculation if it somehow becomes COMPLETED again?
-    await order.save();
-
+    if (deductionAmount !== null) await syncAgentStats(agentToSync);
     return deductionAmount;
+};
+
+export const getCommissionBalanceSummary = async (agentId) => {
+    const [transactions, settlements] = await Promise.all([
+        CommissionTransaction.find({ agentId })
+            .select('amount pointsCredited pointsReversed month status transactionType').lean(),
+        Settlement.find({ agentId, status: 'paid' }).select('amount month').lean()
+    ]);
+
+    return summarizeCommissionLedger({ agentId, transactions, settlements });
+};
+
+export const summarizeCommissionLedger = ({ agentId, transactions, settlements, asOf = new Date() }) => {
+    const summary = {
+        agentId,
+        available: 0,
+        availablePoints: 0,
+        pending: 0,
+        pendingPoints: 0,
+        processing: 0,
+        settled: 0,
+        settledPoints: 0,
+        lifetimeCommission: 0,
+        lifetimePoints: 0,
+        lifetimeSettled: roundCurrency(settlements.reduce((sum, settlement) => sum + settlement.amount, 0)),
+        availableByMonth: []
+    };
+    const byMonth = new Map();
+    const settledMonths = new Set(settlements.map((settlement) => settlement.month).filter(Boolean));
+    const activeReversalOrderIds = new Set(transactions
+        .filter((transaction) => transaction.transactionType === 'REVERSAL' && transaction.status !== 'CANCELLED')
+        .map((transaction) => transaction.orderId?.toString()));
+
+    for (const transaction of transactions) {
+        const points = transaction.transactionType === 'REVERSAL'
+            ? -(transaction.pointsReversed || Math.round(Math.abs(transaction.amount)))
+            : transaction.pointsCredited || Math.round(transaction.amount);
+        if (transaction.status === 'PENDING') {
+            if (settledMonths.has(transaction.month)) {
+                summary.settled += transaction.amount;
+                summary.settledPoints += points;
+            } else if (isClosedSettlementMonth(transaction.month, asOf)) {
+                summary.available += transaction.amount;
+                summary.availablePoints += points;
+                const monthSummary = byMonth.get(transaction.month) || { month: transaction.month, amount: 0, points: 0 };
+                monthSummary.amount += transaction.amount;
+                monthSummary.points += points;
+                byMonth.set(transaction.month, monthSummary);
+            } else {
+                summary.pending += transaction.amount;
+                summary.pendingPoints += points;
+            }
+        } else if (transaction.status === 'PROCESSING') {
+            summary.processing += transaction.amount;
+        } else if (transaction.status === 'SETTLED') {
+            summary.settled += transaction.amount;
+            summary.settledPoints += points;
+        }
+
+        const hasActiveReversal = activeReversalOrderIds.has(transaction.orderId?.toString());
+        if (transaction.status !== 'CANCELLED' || (
+            transaction.transactionType !== 'REVERSAL' && hasActiveReversal
+        )) {
+            summary.lifetimeCommission += transaction.amount;
+            summary.lifetimePoints += points;
+        }
+    }
+
+    summary.available = roundCurrency(summary.available);
+    summary.pending = roundCurrency(summary.pending);
+    summary.processing = roundCurrency(summary.processing);
+    summary.settled = roundCurrency(summary.settled);
+    summary.lifetimeCommission = roundCurrency(summary.lifetimeCommission);
+    summary.availableByMonth = Array.from(byMonth.values())
+        .map((item) => ({ ...item, amount: roundCurrency(item.amount) }))
+        .filter((item) => item.amount > 0)
+        .sort((a, b) => a.month.localeCompare(b.month));
+
+    return summary;
 };
 
 export const listCommissions = async (userId, role, filters = {}) => {

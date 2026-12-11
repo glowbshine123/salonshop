@@ -1,5 +1,6 @@
 import * as walletService from '../services/wallet.service.js';
 import * as commissionSlabService from '../services/commissionSlab.service.js';
+import * as commissionService from '../services/commission.service.js';
 import * as settlementService from '../services/settlement.service.js';
 import Settlement from '../models/Settlement.js';
 import User from '../models/User.js';
@@ -76,6 +77,19 @@ export const getUnsettledCommissionSummary = async (req, res) => {
         res.json(summary);
     } catch (error) {
         res.status(400).json({ message: error.message });
+    }
+};
+
+export const getCommissionBalances = async (req, res) => {
+    try {
+        const agents = await User.find({ role: 'AGENT' }).select('_id firstName lastName email avatarUrl').lean();
+        const balances = await Promise.all(agents.map(async (agent) => ({
+            agent,
+            ...(await commissionService.getCommissionBalanceSummary(agent._id))
+        })));
+        res.json(balances);
+    } catch (error) {
+        res.status(500).json({ message: error.message });
     }
 };
 

@@ -7,6 +7,8 @@ const agentProfileSchema = new mongoose.Schema({
         available: { type: Number, default: 0 }
     },
     totalEarnings: { type: Number, default: 0 },
+    totalSettled: { type: Number, default: 0 },
+    points: { type: Number, default: 0 },
     currentMonthEarnings: { type: Number, default: 0 },
     lastCommissionMonth: { type: String }, // YYYY-MM tracking for reset
     lastSettlementDate: { type: Date },

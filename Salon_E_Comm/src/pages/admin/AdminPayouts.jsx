@@ -56,6 +56,14 @@ export default function AdminPayouts() {
     const [totalPages, setTotalPages] = useState(1);
     const [stats, setStats] = useState(null);
     const [updatingStatusId, setUpdatingStatusId] = useState(null);
+    const [commissionBalances, setCommissionBalances] = useState([]);
+    const [selectedCommission, setSelectedCommission] = useState(null);
+    const [settlementForm, setSettlementForm] = useState({
+        payoutMethod: 'upi',
+        transactionId: '',
+        notes: '',
+        paymentVerified: false
+    });
 
     const { finishLoading } = useLoading();
 
@@ -100,6 +108,16 @@ export default function AdminPayouts() {
         }
     }, []);
 
+    const fetchCommissionBalances = useCallback(async () => {
+        try {
+            const response = await adminAPI.getCommissionBalances();
+            setCommissionBalances(Array.isArray(response.data) ? response.data : []);
+        } catch (err) {
+            console.error('Failed to fetch commission balances', err);
+            toast.error('Failed to fetch commission balances');
+        }
+    }, []);
+
     useEffect(() => {
         fetchSettlements();
     }, [fetchSettlements]);
@@ -107,6 +125,10 @@ export default function AdminPayouts() {
     useEffect(() => {
         fetchStats();
     }, [fetchStats]);
+
+    useEffect(() => {
+        fetchCommissionBalances();
+    }, [fetchCommissionBalances]);
 
     const handleStatusUpdate = async (settlementId, newStatus) => {
         if (newStatus === 'paid') {
@@ -119,11 +141,45 @@ export default function AdminPayouts() {
             toast.success(`Settlement status updated to ${newStatus}`);
             fetchSettlements();
             fetchStats(); // Update gross disbursed if status became 'paid'
+            fetchCommissionBalances();
         } catch (err) {
             console.error('Failed to update settlement status', err);
             toast.error('Status update protocol failed');
         } finally {
             setUpdatingStatusId(null);
+        }
+    };
+
+    const handleManualSettlement = async (event) => {
+        event.preventDefault();
+        if (!selectedCommission || !settlementForm.paymentVerified) {
+            toast.error('Confirm the payment was independently verified.');
+            return;
+        }
+
+        setProcessing(true);
+        try {
+            await adminAPI.createSettlement({
+                agentId: selectedCommission.agent._id,
+                month: selectedCommission.month,
+                ...settlementForm
+            });
+            toast.success('Settlement recorded successfully');
+            setSelectedCommission(null);
+            setSettlementForm({
+                payoutMethod: 'upi',
+                transactionId: '',
+                notes: '',
+                paymentVerified: false
+            });
+            fetchSettlements();
+            fetchStats();
+            fetchCommissionBalances();
+        } catch (err) {
+            console.error('Failed to record settlement', err);
+            toast.error(err.response?.data?.message || 'Settlement could not be recorded');
+        } finally {
+            setProcessing(false);
         }
     };
 
@@ -173,6 +229,83 @@ export default function AdminPayouts() {
                         color="neutral"
                     />
                 </div>
+
+                <section className="bg-white rounded-lg border border-neutral-100 shadow-sm overflow-hidden mb-8">
+                    <div className="px-6 py-5 border-b border-neutral-100">
+                        <h2 className="text-sm font-black text-neutral-900 uppercase tracking-widest">Commission Balances</h2>
+                        <p className="text-xs text-neutral-500 mt-1">Ledger-based available, pending, settled, and lifetime totals by agent.</p>
+                    </div>
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-left min-w-[900px]">
+                            <thead className="bg-neutral-50 text-[9px] uppercase tracking-widest text-neutral-400">
+                                <tr>
+                                    <th className="px-6 py-4">Agent</th>
+                                    <th className="px-6 py-4">Available</th>
+                                    <th className="px-6 py-4">Pending</th>
+                                    <th className="px-6 py-4">Settled</th>
+                                    <th className="px-6 py-4">Lifetime Commission</th>
+                                    <th className="px-6 py-4">Available Periods</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-neutral-50">
+                                {commissionBalances.length === 0 ? (
+                                    <tr>
+                                        <td colSpan="6" className="px-6 py-8 text-center text-xs font-bold text-neutral-400">
+                                            No commission ledger entries found.
+                                        </td>
+                                    </tr>
+                                ) : commissionBalances.map((balance) => (
+                                    <tr key={balance.agent._id}>
+                                        <td className="px-6 py-4">
+                                            <p className="text-xs font-black text-neutral-900">{balance.agent.firstName} {balance.agent.lastName}</p>
+                                            <p className="text-[10px] text-neutral-400">{balance.agent.email}</p>
+                                        </td>
+                                        <td className="px-6 py-4">
+                                            <p className="font-black text-neutral-900">₹{Number(balance.available || 0).toLocaleString()}</p>
+                                            <p className="text-[10px] text-neutral-500">{Number(balance.availablePoints || 0).toLocaleString()} points</p>
+                                        </td>
+                                        <td className="px-6 py-4">
+                                            <p className="font-bold text-neutral-700">₹{Number(balance.pending || 0).toLocaleString()}</p>
+                                            <p className="text-[10px] text-neutral-500">{Number(balance.pendingPoints || 0).toLocaleString()} points</p>
+                                        </td>
+                                        <td className="px-6 py-4">
+                                            <p className="font-bold text-neutral-700">₹{Number(balance.settled || 0).toLocaleString()}</p>
+                                            <p className="text-[10px] text-neutral-500">{Number(balance.settledPoints || 0).toLocaleString()} points</p>
+                                        </td>
+                                        <td className="px-6 py-4">
+                                            <p className="font-bold text-neutral-700">₹{Number(balance.lifetimeCommission || 0).toLocaleString()}</p>
+                                            <p className="text-[10px] text-neutral-500">{Number(balance.lifetimePoints || 0).toLocaleString()} points</p>
+                                            <p className="text-[10px] text-neutral-400">Lifetime settled ₹{Number(balance.lifetimeSettled || 0).toLocaleString()}</p>
+                                        </td>
+                                        <td className="px-6 py-4">
+                                            <div className="flex flex-wrap gap-2">
+                                                {(balance.availableByMonth || []).map((period) => (
+                                                    <button
+                                                        key={period.month}
+                                                        type="button"
+                                                        onClick={() => setSelectedCommission({
+                                                            agent: balance.agent,
+                                                            month: period.month,
+                                                            amount: period.amount,
+                                                            points: period.points
+                                                        })}
+                                                        className="rounded-md border border-primary/20 bg-primary/5 px-3 py-2 text-left text-[10px] font-black text-primary hover:bg-primary/10"
+                                                    >
+                                                        Settle {period.month}
+                                                        <span className="block font-bold">₹{Number(period.amount).toLocaleString()} · {Number(period.points).toLocaleString()} pts</span>
+                                                    </button>
+                                                ))}
+                                                {(balance.availableByMonth || []).length === 0 && (
+                                                    <span className="text-[10px] font-bold text-neutral-400">No closed-month balance</span>
+                                                )}
+                                            </div>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
 
                 {/* Advanced Filters */}
                 <div className="bg-white p-4 md:p-6 rounded-lg border border-neutral-100 shadow-sm space-y-6 mb-6">
@@ -389,6 +522,73 @@ export default function AdminPayouts() {
                         </div>
                     )}
                 </div>
+
+                {selectedCommission && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+                        <div className="absolute inset-0 bg-neutral-900/60 backdrop-blur-sm" onClick={() => !processing && setSelectedCommission(null)} />
+                        <form onSubmit={handleManualSettlement} className="relative z-10 w-full max-w-lg space-y-5 rounded-lg bg-white p-6 shadow-2xl">
+                            <div>
+                                <h2 className="text-xl font-black uppercase tracking-tight">Record Settlement</h2>
+                                <p className="mt-1 text-xs text-neutral-500">
+                                    {selectedCommission.agent.firstName} {selectedCommission.agent.lastName} · {selectedCommission.month}
+                                </p>
+                                <p className="mt-2 text-sm font-black text-primary">
+                                    ₹{Number(selectedCommission.amount).toLocaleString()} · {Number(selectedCommission.points).toLocaleString()} points
+                                </p>
+                            </div>
+                            <label className="block space-y-2 text-[10px] font-black uppercase tracking-widest text-neutral-500">
+                                Payout method
+                                <select
+                                    value={settlementForm.payoutMethod}
+                                    onChange={(event) => setSettlementForm((current) => ({ ...current, payoutMethod: event.target.value }))}
+                                    className="w-full rounded-md border border-neutral-200 bg-white px-3 py-3 text-sm font-bold text-neutral-900"
+                                >
+                                    <option value="upi">UPI</option>
+                                    <option value="gpay">Google Pay</option>
+                                    <option value="bank_transfer">Bank transfer</option>
+                                    <option value="other">Other</option>
+                                </select>
+                            </label>
+                            <label className="block space-y-2 text-[10px] font-black uppercase tracking-widest text-neutral-500">
+                                Payment transaction reference
+                                <input
+                                    required
+                                    value={settlementForm.transactionId}
+                                    onChange={(event) => setSettlementForm((current) => ({ ...current, transactionId: event.target.value }))}
+                                    className="w-full rounded-md border border-neutral-200 px-3 py-3 text-sm font-bold text-neutral-900"
+                                    maxLength={100}
+                                />
+                            </label>
+                            <label className="block space-y-2 text-[10px] font-black uppercase tracking-widest text-neutral-500">
+                                Notes
+                                <textarea
+                                    value={settlementForm.notes}
+                                    onChange={(event) => setSettlementForm((current) => ({ ...current, notes: event.target.value }))}
+                                    className="w-full rounded-md border border-neutral-200 px-3 py-3 text-sm font-medium text-neutral-900"
+                                    maxLength={1000}
+                                    rows={3}
+                                />
+                            </label>
+                            <label className="flex items-start gap-3 text-xs font-bold text-neutral-700">
+                                <input
+                                    type="checkbox"
+                                    checked={settlementForm.paymentVerified}
+                                    onChange={(event) => setSettlementForm((current) => ({ ...current, paymentVerified: event.target.checked }))}
+                                    className="mt-0.5"
+                                />
+                                I independently verified that this payment has been completed.
+                            </label>
+                            <div className="flex justify-end gap-3">
+                                <Button type="button" variant="outline" disabled={processing} onClick={() => setSelectedCommission(null)}>
+                                    Cancel
+                                </Button>
+                                <Button type="submit" disabled={processing || !settlementForm.transactionId.trim() || !settlementForm.paymentVerified}>
+                                    {processing ? 'Recording…' : 'Confirm settlement'}
+                                </Button>
+                            </div>
+                        </form>
+                    </div>
+                )}
 
                 {/* Settlement Summary Modal */}
                 {selectedSettlement && (

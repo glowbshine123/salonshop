@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLoading } from '../../context/LoadingContext';
 import { orderAPI, productAPI } from '../../services/apiService';
-import { ShoppingBag, Package, Calendar, ChevronRight, ChevronDown, CheckCircle2, Clock, XCircle, AlertCircle, ExternalLink, Star, Phone } from 'lucide-react';
+import { ShoppingBag, Package, Calendar, ChevronRight, CheckCircle2, Clock, XCircle, AlertCircle, ExternalLink, Star, Phone } from 'lucide-react';
 import OrderSkeleton from '../../components/product/OrderSkeleton';
 import ReviewModal from '../../components/product/ReviewModal';
 import OrderInvoiceModal from '../../components/admin/OrderInvoiceModal';
@@ -11,7 +11,7 @@ import toast from 'react-hot-toast';
 
 export default function MyOrdersPage() {
   const [orders, setOrders] = useState([]);
-  const { startLoading, finishLoading } = useLoading();
+  const { finishLoading } = useLoading();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [expandedOrder, setExpandedOrder] = useState(null);
@@ -90,10 +90,12 @@ export default function MyOrdersPage() {
   const getStatusConfig = (status) => {
     const configs = {
       PENDING: { color: 'text-amber-600 bg-amber-50 border-amber-100', icon: Clock },
+      PAYMENT_PENDING: { color: 'text-amber-600 bg-amber-50 border-amber-100', icon: Clock },
       PAID: { color: 'text-primary bg-primary/10 border-primary-muted', icon: CheckCircle2 },
       PROCESSING: { color: 'text-primary bg-primary/10 border-primary-muted', icon: Package },
       SHIPPED: { color: 'text-blue-600 bg-blue-50 border-blue-100', icon: Package },
       DELIVERED: { color: 'text-primary bg-primary/20 border-primary-muted', icon: CheckCircle2 },
+      COMPLETED: { color: 'text-primary bg-primary/20 border-primary-muted', icon: CheckCircle2 },
       CANCELLED: { color: 'text-red-600 bg-red-50 border-red-100', icon: XCircle },
       REFUNDED: { color: 'text-neutral-600 bg-neutral-50 border-neutral-100', icon: AlertCircle }
     };
@@ -138,6 +140,12 @@ export default function MyOrdersPage() {
 
         </div>
 
+        {error && (
+          <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-red-700">
+            {error}
+          </div>
+        )}
+
         {orders.length === 0 ? (
           <div className="bg-card rounded-[32px] p-16 md:p-24 border border-border shadow-xl shadow-foreground/5 text-center space-y-6">
             <div className="w-24 h-24 bg-muted rounded-3xl flex items-center justify-center mx-auto mb-6 transform rotate-3">
@@ -161,7 +169,6 @@ export default function MyOrdersPage() {
           <div className="space-y-4">
             {orders.map((order) => {
               const statusCfg = getStatusConfig(order.status);
-              const StatusIcon = statusCfg.icon;
               const isExpanded = expandedOrder === order._id;
 
               return (
@@ -310,14 +317,41 @@ export default function MyOrdersPage() {
                             </div>
                           </div>
 
-                          {/* Col 2: Details & Timeline */}
+                          {/* Col 2: Status & Delivery Details */}
                           <div className="space-y-8">
 
-                            {/* Shipping Address */}
+                            <div className="space-y-4">
+                              <h4 className="flex items-center gap-2 text-xs font-black text-foreground uppercase tracking-widest">
+                                <Package size={14} className="text-primary" />
+                                Order & Payment Status
+                              </h4>
+                              <div className="bg-card p-5 rounded-2xl border border-border shadow-sm space-y-3">
+                                <div className="flex items-center justify-between gap-3">
+                                  <span className="text-xs font-bold text-muted-foreground">Current order status</span>
+                                  <span className={`px-2 py-1 rounded-md text-[10px] font-black uppercase tracking-wider border ${statusCfg.color}`}>
+                                    {order.status}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-3">
+                                  <span className="text-xs font-bold text-muted-foreground">Payment status</span>
+                                  <span className="text-xs font-black text-foreground uppercase">
+                                    {order.paymentStatus || 'UNPAID'}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-3">
+                                  <span className="text-xs font-bold text-muted-foreground">Payment method</span>
+                                  <span className="text-xs font-black text-foreground uppercase">
+                                    {order.paymentMethod || '—'}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Delivery Address */}
                             <div className="space-y-4">
                               <h4 className="flex items-center gap-2 text-xs font-black text-foreground uppercase tracking-widest">
                                 <ExternalLink size={14} className="text-primary" />
-                                Shipping Details
+                                Delivery Details
                               </h4>
                               <div className="bg-card p-5 rounded-2xl border border-border shadow-sm space-y-3">
                                 <p className="text-sm font-black text-foreground">{order.shippingAddress?.name || 'Customer'}</p>
@@ -330,35 +364,6 @@ export default function MyOrdersPage() {
                                     <Phone size={12} />
                                     {order.shippingAddress?.phone ? `${order.shippingAddress?.countryCode || '91'} ${order.shippingAddress?.phone}` : 'NOT PROVIDED'}
                                   </p>
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* Timeline/Status */}
-                            <div className="space-y-4">
-                              <h4 className="flex items-center gap-2 text-xs font-black text-foreground uppercase tracking-widest">
-                                <Clock size={14} className="text-primary" />
-                                Order Timeline
-                              </h4>
-                              <div className="bg-card p-5 rounded-2xl border border-border shadow-sm">
-                                <div className="space-y-6 relative pl-2">
-                                  {/* Line */}
-                                  <div className="absolute left-[11px] top-2 bottom-2 w-0.5 bg-border" />
-
-                                  {(order.timeline || [
-                                    { status: 'PENDING', timestamp: order.createdAt, note: 'Order placed' },
-                                    { status: order.status, timestamp: new Date(), note: 'Current Status' }
-                                  ]).map((evt, idx) => (
-                                    <div key={idx} className="relative flex gap-4">
-                                      <div className={`w-5 h-5 rounded-full border-2 border-card shadow-sm shrink-0 z-10 flex items-center justify-center ${idx === 0 ? 'bg-primary' : 'bg-muted'}`}>
-                                        <div className="w-1.5 h-1.5 bg-white rounded-full" />
-                                      </div>
-                                      <div>
-                                        <p className="text-[10px] font-black text-foreground uppercase tracking-wider">{evt.status}</p>
-                                        <p className="text-[10px] text-muted-foreground font-bold uppercase tracking-widest">{new Date(evt.timestamp).toLocaleDateString()}</p>
-                                      </div>
-                                    </div>
-                                  ))}
                                 </div>
                               </div>
                             </div>

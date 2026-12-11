@@ -3,15 +3,10 @@ import { toast } from 'react-hot-toast';
 import { agentAPI, authAPI } from '../../services/apiService';
 import { useLoading } from '../../context/LoadingContext';
 import {
-    Wallet,
-    ArrowUpRight,
     History,
     CheckCircle2,
-    Clock,
-    TrendingUp,
     Loader2,
     DollarSign,
-    Calendar,
     ArrowRightCircle,
     ChevronLeft,
     ChevronRight,
@@ -21,7 +16,6 @@ import {
 } from 'lucide-react';
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from '../../context/AuthContext';
-import StatCard from '../../components/dashboard/StatCard';
 import { Button } from '../../components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -52,17 +46,25 @@ export default function AgentPayouts() {
 
     const { user } = useAuth();
     const [agentStats, setAgentStats] = useState(user?.agentProfile || {});
+    const [commissionSummary, setCommissionSummary] = useState(null);
 
     // Refresh agent profile on mount to ensure stats/earnings are not zero or stale
     useEffect(() => {
         const refreshStats = async () => {
-            try {
-                const res = await authAPI.me();
-                if (res.data?.agentProfile) {
-                    setAgentStats(res.data.agentProfile);
-                }
-            } catch (err) {
-                console.error('Failed to refresh agent stats', err);
+            const [profileResult, summaryResult] = await Promise.allSettled([
+                authAPI.me(),
+                agentAPI.getCommissionSummary()
+            ]);
+            if (profileResult.status === 'fulfilled' && profileResult.value.data?.agentProfile) {
+                setAgentStats(profileResult.value.data.agentProfile);
+            } else if (profileResult.status === 'rejected') {
+                console.error('Failed to refresh agent profile', profileResult.reason);
+            }
+            if (summaryResult.status === 'fulfilled') {
+                setCommissionSummary(summaryResult.value.data);
+            } else {
+                console.error('Failed to refresh commission summary', summaryResult.reason);
+                toast.error('Failed to load commission balances');
             }
         };
         refreshStats();
@@ -128,12 +130,6 @@ export default function AgentPayouts() {
         fetchSettlements();
     }, [fetchSettlements]);
 
-    const nextSettlementDate = () => {
-        const now = new Date();
-        const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-        return nextMonth.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' });
-    };
-
     if (!user) {
         return (
             <div className="flex items-center justify-center min-h-[50vh]">
@@ -156,27 +152,44 @@ export default function AgentPayouts() {
             </div>
 
             {/* Metrics Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                <StatCard
-                    title="Current Month Yield"
-                    value={`₹${(profile?.currentMonthEarnings || 0).toLocaleString()}`}
-                    icon={TrendingUp}
-                    color="pink"
-                />
-                <StatCard
-                    title="Lifetime Revenue"
-                    value={`₹${(profile?.totalEarnings || 0).toLocaleString()}`}
-                    icon={DollarSign}
-                    color="blue"
-                />
-                <StatCard
-                    title="Last Payout"
-                    value={profile?.lastSettlementDate
-                        ? new Date(profile.lastSettlementDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
-                        : 'PENDING'}
-                    icon={Calendar}
-                    color="neutral"
-                />
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                {[
+                    {
+                        label: 'Available Commission',
+                        amount: commissionSummary?.available || 0,
+                        points: commissionSummary?.availablePoints || 0
+                    },
+                    {
+                        label: 'Pending Commission',
+                        amount: commissionSummary?.pending || 0,
+                        points: commissionSummary?.pendingPoints || 0
+                    },
+                    {
+                        label: 'Settled Commission',
+                        amount: commissionSummary?.settled || 0,
+                        points: commissionSummary?.settledPoints || 0
+                    },
+                    {
+                        label: 'Lifetime Commission',
+                        amount: commissionSummary?.lifetimeCommission || 0,
+                        points: commissionSummary?.lifetimePoints || 0
+                    }
+                ].map((item) => (
+                    <div key={item.label} className="bg-white rounded-lg border border-neutral-100 p-5 shadow-sm">
+                        <p className="text-[10px] font-black uppercase tracking-widest text-neutral-400">{item.label}</p>
+                        <p className="text-2xl font-black text-neutral-900 mt-2">₹{Number(item.amount).toLocaleString()}</p>
+                        <p className="text-[10px] font-bold text-neutral-500 mt-1">{Number(item.points).toLocaleString()} points</p>
+                    </div>
+                ))}
+                <div className="bg-white rounded-lg border border-neutral-100 p-5 shadow-sm">
+                    <p className="text-[10px] font-black uppercase tracking-widest text-neutral-400">Lifetime Settled</p>
+                    <p className="text-2xl font-black text-neutral-900 mt-2">₹{Number(commissionSummary?.lifetimeSettled || 0).toLocaleString()}</p>
+                    <p className="text-[10px] font-bold text-neutral-500 mt-1">
+                        Last payout {profile?.lastSettlementDate
+                            ? new Date(profile.lastSettlementDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+                            : 'not recorded'}
+                    </p>
+                </div>
             </div>
 
             {/* Smart Policy Banner */}

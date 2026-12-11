@@ -2,6 +2,7 @@ import * as agentService from '../services/agent.service.js';
 import * as walletService from '../services/wallet.service.js';
 import CommissionTransaction from '../models/CommissionTransaction.js';
 import Settlement from '../models/Settlement.js';
+import { getCommissionBalanceSummary } from '../services/commission.service.js';
 
 export const getDashboard = async (req, res) => {
     try {
@@ -56,6 +57,14 @@ export const getCommissionTransactions = async (req, res) => {
                 pages: Math.ceil(total / limit)
             }
         });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+
+export const getCommissionSummary = async (req, res) => {
+    try {
+        res.json(await getCommissionBalanceSummary(req.user._id));
     } catch (error) {
         res.status(500).json({ message: error.message });
     }

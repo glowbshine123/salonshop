@@ -201,17 +201,18 @@ const handleRefundEvent = async (event, refund) => {
             { _id: updatedOrder._id, paymentStatus: { $ne: 'REFUNDED' } },
             { $set: { paymentStatus: 'REFUNDED' } }
         );
-        try {
-            const orderService = await import('../services/order.service.js');
-            await orderService.updateOrderStatus(updatedOrder._id, 'REFUNDED');
-        } catch (error) {
-            console.error(`[RAZORPAY] Refund post-processing failed for ${updatedOrder.orderNumber}:`, error.message);
-        }
+        const orderService = await import('../services/order.service.js');
+        await orderService.reverseOrderFinancialBenefits(updatedOrder);
     } else {
-        await Order.updateOne(
+        const partialOrder = await Order.findOneAndUpdate(
             { _id: updatedOrder._id, paymentStatus: 'PAID' },
-            { $set: { paymentStatus: 'PARTIALLY_REFUNDED' } }
+            { $set: { paymentStatus: 'PARTIALLY_REFUNDED' } },
+            { new: true }
         );
+        if (partialOrder) {
+            const orderService = await import('../services/order.service.js');
+            await orderService.reverseOrderFinancialBenefits(partialOrder);
+        }
     }
 };
 

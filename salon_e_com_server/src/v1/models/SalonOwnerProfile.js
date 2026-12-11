@@ -21,8 +21,10 @@ const salonOwnerProfileSchema = new mongoose.Schema({
     rewardPoints: {
         locked: { type: Number, default: 0 },
         available: { type: Number, default: 0 },
+        debt: { type: Number, default: 0 },
         totalLifetimeEarned: { type: Number, default: 0 },
-        ordersCountAtLastRedemption: { type: Number, default: 0 }
+        ordersCountAtLastRedemption: { type: Number, default: 0 },
+        prepaidOrdersCountAtLastRedemption: { type: Number }
     },
 
     shippingAddresses: [{

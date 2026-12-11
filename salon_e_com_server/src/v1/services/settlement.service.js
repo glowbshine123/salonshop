@@ -555,7 +555,29 @@ async function applySettlementAccounting(agentId, action, month, session, commis
             throw new Error('Settlement amount does not match the pending commission ledger.');
         }
         await CommissionTransaction.updateMany(
-            { agentId, month, status: commissionStatus },
+            {
+                agentId,
+                month,
+                transactionType: { $ne: 'REVERSAL' },
+                status: commissionStatus,
+                pointsReversed: { $gt: 0 }
+            },
+            { $set: { status: 'CANCELLED' } },
+            { session }
+        );
+        await CommissionTransaction.updateMany(
+            {
+                agentId,
+                month,
+                transactionType: { $ne: 'REVERSAL' },
+                status: commissionStatus,
+                $or: [{ pointsReversed: 0 }, { pointsReversed: { $exists: false } }]
+            },
+            { $set: { status: 'SETTLED' } },
+            { session }
+        );
+        await CommissionTransaction.updateMany(
+            { agentId, month, transactionType: 'REVERSAL', status: commissionStatus },
             { $set: { status: 'SETTLED' } },
             { session }
         );
@@ -566,11 +588,46 @@ async function applySettlementAccounting(agentId, action, month, session, commis
             { session }
         );
     } else if (action === 'released') {
+        const cancelledProcessingCredits = await CommissionTransaction.find({
+            agentId,
+            month,
+            transactionType: { $ne: 'REVERSAL' },
+            status: 'PROCESSING',
+            pointsReversed: { $gt: 0 }
+        }).select('orderId').session(session);
         await CommissionTransaction.updateMany(
-            { agentId, month, status: 'PROCESSING' },
+            {
+                agentId,
+                month,
+                transactionType: { $ne: 'REVERSAL' },
+                status: 'PROCESSING',
+                pointsReversed: { $gt: 0 }
+            },
+            { $set: { status: 'CANCELLED' } },
+            { session }
+        );
+        await CommissionTransaction.updateMany(
+            {
+                agentId,
+                month,
+                transactionType: { $ne: 'REVERSAL' },
+                status: 'PROCESSING',
+                $or: [{ pointsReversed: 0 }, { pointsReversed: { $exists: false } }]
+            },
             { $set: { status: 'PENDING' } },
             { session }
         );
+        if (cancelledProcessingCredits.length) {
+            await CommissionTransaction.updateMany(
+                {
+                    orderId: { $in: cancelledProcessingCredits.map((transaction) => transaction.orderId) },
+                    transactionType: 'REVERSAL',
+                    status: 'PENDING'
+                },
+                { $set: { status: 'CANCELLED' } },
+                { session }
+            );
+        }
     }
 
     const agentProfileQuery = AgentProfile.findOne({ userId: agentId });
@@ -580,9 +637,19 @@ async function applySettlementAccounting(agentId, action, month, session, commis
         const paidSettlementsQuery = Settlement.find({ agentId, status: 'paid' });
         paidSettlementsQuery.session(session);
         const paidSettlements = await paidSettlementsQuery;
-        const totalLifetimeSettled = paidSettlements.reduce((sum, s) => sum + s.amount, 0);
-
-        agentProfile.totalEarnings = totalLifetimeSettled;
+        const commissionTransactionsQuery = CommissionTransaction.find({ agentId })
+            .select('amount pointsCredited pointsReversed month status transactionType');
+        commissionTransactionsQuery.session(session);
+        const commissionTransactions = await commissionTransactionsQuery;
+        const { summarizeCommissionLedger } = await import('./commission.service.js');
+        const commissionSummary = summarizeCommissionLedger({
+            agentId,
+            transactions: commissionTransactions,
+            settlements: paidSettlements
+        });
+        agentProfile.totalEarnings = commissionSummary.lifetimeCommission;
+        agentProfile.points = commissionSummary.lifetimePoints;
+        agentProfile.totalSettled = commissionSummary.lifetimeSettled;
 
         if (action === 'paid') agentProfile.lastSettlementDate = new Date();
 

@@ -630,10 +630,21 @@ export default function CheckoutPage() {
                           <ShieldCheck size={16} />
                         </div>
                         <div>
-                          <p className="text-xs font-black text-neutral-900 uppercase tracking-tight">Rewards Locked</p>
-                          <p className="text-[10px] font-bold text-neutral-400 mt-1">
-                            Complete {rewardWallet.ordersNeededForUnlock} more delivered order(s) to unlock redemption.
-                          </p>
+                          {paymentMethod === 'COD' ? (
+                            <>
+                              <p className="text-xs font-black text-neutral-900 uppercase tracking-tight">Redemption unavailable</p>
+                              <p className="text-[10px] font-bold text-neutral-400 mt-1">
+                                COD orders do not count toward reward redemption eligibility.
+                              </p>
+                            </>
+                          ) : (
+                            <>
+                              <p className="text-xs font-black text-neutral-900 uppercase tracking-tight">Rewards Locked</p>
+                              <p className="text-[10px] font-bold text-neutral-400 mt-1">
+                                Complete {rewardWallet.ordersNeededForUnlock} more prepaid delivered order(s) to unlock redemption.
+                              </p>
+                            </>
+                          )}
                         </div>
                       </div>
                     ) : (

@@ -252,7 +252,7 @@ export default function RewardPage() {
                                             {new Date(trx.createdAt).toLocaleDateString()}
                                         </td>
                                         <td className="px-6 py-4">
-                                            <span className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-widest border ${trx.type === 'REWARD_EARNED' ? 'bg-primary/10 text-primary border-primary/10' :
+                                            <span className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-widest border ${['REWARD_EARNED', 'REWARD_REDEMPTION_REFUNDED'].includes(trx.type) ? 'bg-primary/10 text-primary border-primary/10' :
                                                 trx.type === 'REWARD_REDEEMED' ? 'bg-blue-50 text-blue-600 border-blue-100' :
                                                     trx.type === 'REWARD_EXPIRED' ? 'bg-destructive/10 text-destructive border-destructive/10' :
                                                         'bg-muted text-muted-foreground border-border'
@@ -272,9 +272,9 @@ export default function RewardPage() {
                                         <td className="px-6 py-4 text-[10px] font-bold text-muted-foreground uppercase tracking-tighter">
                                             {trx.expiresAt ? formatExpiryDate(trx.expiresAt) : '-'}
                                         </td>
-                                        <td className={`px-6 py-4 text-sm font-black text-right tracking-tighter ${['REWARD_EARNED', 'REWARD_UNLOCKED', 'REWARD_LOCKED'].includes(trx.type) ? 'text-primary' : 'text-destructive'
+                                        <td className={`px-6 py-4 text-sm font-black text-right tracking-tighter ${['REWARD_EARNED', 'REWARD_REDEMPTION_REFUNDED', 'REWARD_UNLOCKED', 'REWARD_LOCKED'].includes(trx.type) ? 'text-primary' : 'text-destructive'
                                             }`}>
-                                            {['REWARD_EARNED', 'REWARD_UNLOCKED', 'REWARD_LOCKED'].includes(trx.type) ? '+' : '-'}{trx.amount}
+                                            {['REWARD_EARNED', 'REWARD_REDEMPTION_REFUNDED', 'REWARD_UNLOCKED', 'REWARD_LOCKED'].includes(trx.type) ? '+' : '-'}{trx.amount}
                                         </td>
                                     </tr>
                                 )) : (

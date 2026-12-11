@@ -186,6 +186,7 @@ export const paymentAPI = {
 
 export const agentAPI = {
     getDashboard: () => api.get('/agent/dashboard'),
+    getCommissionSummary: () => api.get('/agent/commission-summary'),
     getSalons: () => api.get('/agent/salons'),
     registerSalonOwner: (data) => userAPI.createInternal({ ...data, role: 'SALON_OWNER' }),
     getTransactions: (params) => api.get('/agent/transactions', { params }),
@@ -195,6 +196,7 @@ export const agentAPI = {
 
 export const adminAPI = {
     getSettlements: (params) => api.get('/admin/settlements', { params }),
+    getCommissionBalances: () => api.get('/admin/settlements/balances'),
     getUnsettledCommissionSummary: (params) => api.get('/admin/settlements/unsettled', { params }),
     getSettlementStats: () => api.get('/admin/settlements/stats'),
     createSettlement: (data) => api.post('/admin/settlements', data),

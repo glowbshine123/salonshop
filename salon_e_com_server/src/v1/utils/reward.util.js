@@ -1,9 +1,24 @@
 export const successfulRewardPaymentFilter = {
     $or: [
         { paymentStatus: 'PAID' },
-        { paymentMethod: { $in: ['COD', 'POSTPAID'] } }
+        {
+            $and: [
+                { paymentMethod: { $in: ['COD', 'POSTPAID'] } },
+                { paymentStatus: { $nin: ['FAILED', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CANCELLED'] } }
+            ]
+        }
     ]
 };
+
+export const shouldLockOrderRewards = ({ paymentMethod }) => (
+    String(paymentMethod || '').toUpperCase() !== 'COD'
+);
+
+export const isPrepaidRewardProgressOrder = ({ status, paymentStatus, paymentMethod }) => (
+    ['DELIVERED', 'COMPLETED'].includes(status) &&
+    paymentStatus === 'PAID' &&
+    !['COD', 'POSTPAID'].includes(String(paymentMethod || '').toUpperCase())
+);
 
 // Turns a product's stored/submitted reward % into a number, or undefined when
 // it is blank (null, '', 'null', 'undefined') so the global default applies.
@@ -25,6 +40,7 @@ export const resolveRewardPercentage = (productPercentage, defaultPercentage) =>
 
 export const isSuccessfulRewardOrder = ({ status, paymentStatus, paymentMethod }) => {
     if (!['DELIVERED', 'COMPLETED'].includes(status)) return false;
+    if (['FAILED', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CANCELLED'].includes(paymentStatus)) return false;
     if (paymentStatus === 'PAID') return true;
     return ['COD', 'POSTPAID'].includes(String(paymentMethod || '').toUpperCase());
 };

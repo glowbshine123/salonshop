@@ -101,6 +101,7 @@ const makeOrder = (overrides = {}) => ({
         razorpay_payment_id: 'pay_test_1',
         refundedAmount: 0
     },
+    items: [],
     save: async () => {
         orderSaveCount += 1;
     },
@@ -261,6 +262,7 @@ test('updates partial and full refund payment status', async () => {
     const full = await invokeWebhook(refundEvent('evt_refund_2', 600));
     assert.equal(full.statusCode, 200);
     assert.equal(activeOrder.paymentStatus, 'REFUNDED');
+    assert.equal(activeOrder.status, 'PROCESSING');
     assert.equal(activeOrder.paymentDetails.refundedAmount, 1000);
 });
 

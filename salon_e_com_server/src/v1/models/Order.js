@@ -63,7 +63,9 @@ const orderSchema = new mongoose.Schema({
         redeemed: { type: Number, default: 0 },
         isCredited: { type: Boolean, default: false },
         currentOrdersCountAtLastRedemption: { type: Number },
-        previousOrdersCountAtLastRedemption: { type: Number }
+        previousOrdersCountAtLastRedemption: { type: Number },
+        currentPrepaidOrdersCountAtLastRedemption: { type: Number },
+        previousPrepaidOrdersCountAtLastRedemption: { type: Number }
     },
 
     commissionCalculated: { type: Boolean, default: false },

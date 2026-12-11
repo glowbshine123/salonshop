@@ -11,6 +11,7 @@ router.use(authorize('AGENT'));
 router.get('/dashboard', agentController.getDashboard);
 router.get('/salons', agentController.getAssignedSalons);
 router.get('/transactions', agentController.getCommissionTransactions);
+router.get('/commission-summary', agentController.getCommissionSummary);
 router.get('/settlements', agentController.getSettlements);
 
 

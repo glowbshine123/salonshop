@@ -9,6 +9,7 @@ router.use(protect);
 router.use(authorize('ADMIN'));
 
 router.get('/settlements/unsettled', adminController.getUnsettledCommissionSummary);
+router.get('/settlements/balances', adminController.getCommissionBalances);
 router.get('/settlements', adminController.getAllSettlements);
 router.get('/settlements/stats', adminController.getSettlementStats);
 router.post('/settlements', adminController.createManualSettlement);

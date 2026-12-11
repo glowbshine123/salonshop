@@ -6,6 +6,7 @@ import * as notificationService from './notification.service.js';
 
 export const createOrder = async (userId, orderData) => {
     const { items, referralCode, shippingAddress, paymentMethod } = orderData;
+    const normalizedPaymentMethod = String(paymentMethod || 'COD').toUpperCase();
 
     // --- PREVENT STOCK LEAKAGE (Cancel existing pending orders for this user) ---
     const existingPending = await Order.find({ customerId: userId, status: 'PAYMENT_PENDING' });
@@ -106,7 +107,7 @@ export const createOrder = async (userId, orderData) => {
             userId,
             orderData.pointsToRedeem,
             subtotal, // Validation against subtotal or full total? Prompt: "Max redemption allowed per order = 50% of order price"
-            paymentMethod || 'card'
+            normalizedPaymentMethod
         );
 
         if (error) {
@@ -121,7 +122,7 @@ export const createOrder = async (userId, orderData) => {
         const rewardService = await import('./reward.service.js');
         // Preview points (optional, but good to store expected points). 
         // We calculate this for storage in 'earned' but actual crediting happens on delivery.
-        return await rewardService.calculatePoints(userId, finalTotalWithDiscount, paymentMethod || 'ONLINE', pointsUsed, null, orderItems);
+        return await rewardService.calculatePoints(userId, finalTotalWithDiscount, normalizedPaymentMethod, pointsUsed, null, orderItems);
     })();
 
     const orderNumber = `ORD-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
@@ -137,9 +138,9 @@ export const createOrder = async (userId, orderData) => {
         total: finalTotalWithDiscount,
         pointsUsed,
         shippingAddress: shippingAddress || null,
-        paymentMethod: paymentMethod || 'COD', 
+        paymentMethod: normalizedPaymentMethod,
         paymentStatus: finalTotalWithDiscount === 0 ? 'PAID' : 'UNPAID',
-        status: (finalTotalWithDiscount > 0 && paymentMethod === 'ONLINE') ? 'PAYMENT_PENDING' : (finalTotalWithDiscount === 0 ? 'PAID' : 'PENDING'),
+        status: (finalTotalWithDiscount > 0 && normalizedPaymentMethod !== 'COD') ? 'PAYMENT_PENDING' : (finalTotalWithDiscount === 0 ? 'PAID' : 'PENDING'),
         agentCommission: {
             rate: commissionRate,
             amount: agentCommissionAmount,
@@ -150,7 +151,7 @@ export const createOrder = async (userId, orderData) => {
             redeemed: pointsUsed,
             isCredited: false
         },
-        timeline: [{ status: (finalTotalWithDiscount > 0 && paymentMethod === 'ONLINE') ? 'PAYMENT_PENDING' : 'PENDING', note: `Order created - ${pointsUsed > 0 ? `Redeemed ${pointsUsed} points. ` : ''}Payment Method: ${paymentMethod || 'ONLINE'}` }]
+        timeline: [{ status: (finalTotalWithDiscount > 0 && normalizedPaymentMethod !== 'COD') ? 'PAYMENT_PENDING' : 'PENDING', note: `Order created - ${pointsUsed > 0 ? `Redeemed ${pointsUsed} points. ` : ''}Payment Method: ${normalizedPaymentMethod}` }]
     });
 
     // NEW LOGIC: Update user profile with this shipping address
@@ -219,7 +220,7 @@ export const createOrder = async (userId, orderData) => {
         return order;
     }
 
-    if (salonRewardPointsAmount > 0) {
+    if (salonRewardPointsAmount > 0 && String(order.paymentMethod).toUpperCase() !== 'COD') {
         const rewardService = await import('./reward.service.js');
         await rewardService.lockOrderRewards(order._id);
     }
@@ -273,6 +274,7 @@ export const getMyOrders = async (userId, filters = {}) => {
 
     const total = await Order.countDocuments(query);
     const orders = await Order.find(query)
+        .select('-timeline')
         .populate('agentId', 'firstName lastName email')
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
@@ -288,6 +290,7 @@ export const getMyOrders = async (userId, filters = {}) => {
 
 export const getMyOrderById = async (userId, orderId) => {
     const order = await Order.findOne({ _id: orderId, customerId: userId })
+        .select('-timeline')
         .populate('agentId', 'firstName lastName email');
     if (!order) {
         const error = new Error('Order not found');
@@ -430,8 +433,15 @@ export const finalizeOrder = async (orderId) => {
 };
 
 export const cancelPendingOrder = async (orderId) => {
-    const order = await Order.findById(orderId);
-    if (!order || order.status !== 'PAYMENT_PENDING') return;
+    const order = await Order.findOneAndUpdate(
+        { _id: orderId, status: 'PAYMENT_PENDING' },
+        {
+            $set: { status: 'CANCELLED' },
+            $push: { timeline: { status: 'CANCELLED', note: 'Unpaid order cancelled.' } }
+        },
+        { new: true }
+    );
+    if (!order) return;
 
     // Restore reward points if used
     if (order.pointsUsed > 0) {
@@ -446,82 +456,69 @@ export const cancelPendingOrder = async (orderId) => {
     // Restore stock
     if (!order.stockRestored) {
         for (const item of order.items) {
-            const product = await (await import('../models/Product.js')).default.findById(item.productId);
-            if (product) {
-                product.inventoryCount += item.quantity;
-                await product.save();
-            }
+            await Product.findByIdAndUpdate(item.productId, { $inc: { inventoryCount: item.quantity } });
         }
+        await Order.updateOne({ _id: order._id, stockRestored: { $ne: true } }, { $set: { stockRestored: true } });
     }
-
-    // Delete the order entirely so it doesn't show in history
-    await Order.findByIdAndDelete(order._id);
 };
 
 export const updateOrderStatus = async (orderId, status) => {
-    const order = await Order.findById(orderId);
+    const allowedStatuses = [
+        'PAYMENT_PENDING', 'PENDING', 'PAID', 'PROCESSING', 'SHIPPED',
+        'DELIVERED', 'COMPLETED', 'CANCELLED', 'REFUNDED'
+    ];
+    if (!allowedStatuses.includes(status)) throw new Error('Invalid order status.');
+
+    let order = await Order.findById(orderId);
     if (!order) throw new Error('Order not found');
+    const isTerminal = ['CANCELLED', 'REFUNDED'].includes(order.status);
+    if (isTerminal && order.status !== status) {
+        throw new Error(`A ${order.status.toLowerCase()} order cannot transition to ${status}.`);
+    }
 
-    order.status = status;
-    order.timeline.push({ status, note: `Status updated to ${status}` });
-    await order.save();
+    if (order.status !== status) {
+        const updatedOrder = await Order.findOneAndUpdate(
+            { _id: orderId, status: order.status },
+            {
+                $set: { status },
+                $push: { timeline: { status, note: `Status updated to ${status}` } }
+            },
+            { new: true, runValidators: true }
+        );
+        if (!updatedOrder) {
+            const latestOrder = await Order.findById(orderId);
+            if (latestOrder?.status !== status) {
+                throw new Error('Order status changed concurrently; refresh and try again.');
+            }
+        }
+        order = updatedOrder || await Order.findById(orderId);
+    }
 
-    // REWARD LOGIC: Earn points on Delivery or Completion
-    // Updated: Supports both DELIVERED and COMPLETED as triggers
     if (status === 'DELIVERED' || status === 'COMPLETED') {
         const rewardService = await import('./reward.service.js');
         await rewardService.processOrderDeliveryRewards(order._id);
+        const commissionService = await import('./commission.service.js');
+        await commissionService.calculateCommission(order);
     }
 
-    // REWARD LOGIC: Refund/Cancel
     if (status === 'CANCELLED' || status === 'REFUNDED') {
-        if (order.pointsUsed > 0) {
-            const rewardService = await import('./reward.service.js');
-            await rewardService.reverseRedemption(order._id);
-        }
+        await reverseOrderFinancialBenefits(order);
 
-        if (!order.salonRewardPoints?.isCredited && order.salonRewardPoints?.earned > 0) {
-            const rewardService = await import('./reward.service.js');
-            await rewardService.reverseLockedRewards(order._id);
-        }
-
-        // STOCK LOGIC: Restore stock on cancellation/refund
         if (!order.stockRestored) {
             for (const item of order.items) {
-                const product = await Product.findById(item.productId);
-                if (product) {
-                    product.inventoryCount += item.quantity;
-                    await product.save();
-                }
+                await Product.findByIdAndUpdate(item.productId, { $inc: { inventoryCount: item.quantity } });
             }
             order.stockRestored = true;
+            await order.save();
         }
-    }
-
-    const walletService = await import('./wallet.service.js');
-
-    if (status === 'PAID' || status === 'COMPLETED') {
-        await walletService.creditOrderRewards(order);
-        const commissionService = await import('./commission.service.js');
-        await commissionService.calculateCommission(order);
-    }
-
-    if (status === 'DELIVERED' || status === 'COMPLETED') {
-        await walletService.unlockOrderRewards(order);
-        const commissionService = await import('./commission.service.js');
-        await commissionService.calculateCommission(order);
-    }
-
-    if ((status === 'CANCELLED' || status === 'REFUNDED') && order.commissionCalculated) {
-        const commissionService = await import('./commission.service.js');
-        await commissionService.deductCommission(order);
     }
 
     await notificationService.createNotification({
         userId: order.customerId,
         title: `Order ${status}`,
         description: `Your order ${order.orderNumber} status has been updated to ${status}.`,
-        type: 'ORDER'
+        type: 'ORDER',
+        dedupeKey: `order-status:${order._id}:${status}:customer`
     });
 
     if (status === 'CANCELLED' && order.agentId) {
@@ -529,14 +526,22 @@ export const updateOrderStatus = async (orderId, status) => {
             userId: order.agentId,
             title: 'Order Cancelled',
             description: `Order ${order.orderNumber} assigned to you has been cancelled.`,
-            type: 'ORDER'
+            type: 'ORDER',
+            dedupeKey: `order-status:${order._id}:${status}:agent`
         });
     }
 
-    if (status === 'CANCELLED' || status === 'REFUNDED') {
-        await order.save();
-    }
     return await Order.findById(order._id);
+};
+
+export const reverseOrderFinancialBenefits = async (order) => {
+    const rewardService = await import('./reward.service.js');
+    if (order.pointsUsed > 0) await rewardService.reverseRedemption(order._id);
+    if (order.salonRewardPoints?.earned > 0) {
+        await rewardService.reverseOrderRewards(order._id);
+    }
+    const commissionService = await import('./commission.service.js');
+    await commissionService.deductCommission(order);
 };
 
 export const getUnreadOrdersCount = async () => {
