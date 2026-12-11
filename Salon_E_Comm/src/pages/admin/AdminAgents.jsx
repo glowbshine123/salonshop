@@ -96,6 +96,7 @@ export default function AdminAgents() {
     const [payoutLoading, setPayoutLoading] = useState(false);
     const [settlementLoading, setSettlementLoading] = useState(false);
     const [settlementSummary, setSettlementSummary] = useState(null);
+    const [settlementError, setSettlementError] = useState('');
     const payoutSummaryRequest = useRef(0);
 
     const generatePassword = () => {
@@ -210,6 +211,7 @@ export default function AdminAgents() {
         setSelectedAgentForPayout(agent);
         const requestId = ++payoutSummaryRequest.current;
         setSettlementSummary(null);
+        setSettlementError('');
         setPayoutData({
             transactionId: '',
             payoutMethod: 'upi',
@@ -223,7 +225,7 @@ export default function AdminAgents() {
             if (requestId === payoutSummaryRequest.current) setSettlementSummary(response.data);
         } catch (error) {
             if (requestId === payoutSummaryRequest.current) {
-                toast.error(error.response?.data?.message || 'Unable to load unsettled commissions');
+                setSettlementError(error.response?.data?.message || 'Unable to load commission summary.');
             }
         } finally {
             if (requestId === payoutSummaryRequest.current) setSettlementLoading(false);
@@ -249,9 +251,28 @@ export default function AdminAgents() {
                 ...payoutData
             });
 
-            toast.success('Payout settlement recorded successfully!');
-            setShowSettlementModal(false);
-            fetchAgents(); // Refresh to see updated earnings and last settlement date
+            setPayoutData({
+                transactionId: '',
+                payoutMethod: 'upi',
+                notes: '',
+                paymentVerified: false
+            });
+            try {
+                const response = await adminAPI.getUnsettledCommissionSummary({
+                    agentId: selectedAgentForPayout._id,
+                    month: settlementSummary.month
+                });
+                setSettlementSummary(response.data);
+                setSettlementError('');
+                toast.success('Settlement recorded. The commission balance has been refreshed.');
+            } catch (refreshError) {
+                setSettlementError(
+                    refreshError.response?.data?.message ||
+                    'Settlement was recorded, but the updated commission summary could not be loaded.'
+                );
+                toast.error('Settlement recorded, but refreshing the commission summary failed.');
+            }
+            await fetchAgents();
         } catch (error) {
             toast.error(error.response?.data?.message || 'Payout settlement failed');
         } finally {
@@ -827,28 +848,63 @@ export default function AdminAgents() {
                                         )}
                                     </div>
 
-                                    <div className="p-7 bg-primary rounded-lg text-white shadow-xl shadow-primary/20 group relative overflow-hidden">
+                                    <div className="p-6 bg-primary rounded-lg text-white shadow-xl shadow-primary/20 group relative overflow-hidden">
                                         <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full -mr-16 -mt-16 blur-2xl group-hover:bg-white/20 transition-all"></div>
                                         <p className="text-[10px] font-black text-primary-muted/70 uppercase tracking-[0.2em] mb-2">
-                                            Unsettled Commissions · {settlementSummary?.month || 'Previous Closed Month'}
+                                            Available Payable Balance · {settlementSummary?.month || 'Previous Closed Month'}
                                         </p>
                                         <div className="flex items-baseline gap-2">
                                             <span className="text-xs font-bold text-primary-muted/70">₹</span>
                                             <h4 className="text-4xl font-black tracking-tighter leading-none italic">
                                                 {settlementLoading
                                                     ? '...'
-                                                    : (settlementSummary?.amount || 0).toLocaleString()}
+                                                    : Number(settlementSummary?.availablePayableBalance || 0).toLocaleString('en-IN')}
                                             </h4>
                                         </div>
                                         {settlementSummary && (
-                                            <p className="mt-2 text-[9px] font-bold uppercase tracking-widest text-primary-muted/70">
-                                                {settlementSummary.totalCommissions} commission entries · {settlementSummary.totalOrders} orders
-                                            </p>
+                                            <div className="mt-5 grid grid-cols-2 gap-3 border-t border-white/15 pt-4 sm:grid-cols-3">
+                                                <div>
+                                                    <p className="text-[8px] font-bold uppercase tracking-widest text-primary-muted/70">Total earned</p>
+                                                    <p className="mt-1 text-xs font-black">₹{Number(settlementSummary.totalEarned || 0).toLocaleString('en-IN')}</p>
+                                                </div>
+                                                <div>
+                                                    <p className="text-[8px] font-bold uppercase tracking-widest text-primary-muted/70">Unsettled</p>
+                                                    <p className="mt-1 text-xs font-black">₹{Number(settlementSummary.unsettledAmount || 0).toLocaleString('en-IN')}</p>
+                                                </div>
+                                                <div>
+                                                    <p className="text-[8px] font-bold uppercase tracking-widest text-primary-muted/70">Already settled</p>
+                                                    <p className="mt-1 text-xs font-black">₹{Number(settlementSummary.alreadySettledAmount || 0).toLocaleString('en-IN')}</p>
+                                                </div>
+                                                <div>
+                                                    <p className="text-[8px] font-bold uppercase tracking-widest text-primary-muted/70">Commission entries</p>
+                                                    <p className="mt-1 text-xs font-black">{settlementSummary.totalCommissions || 0}</p>
+                                                </div>
+                                                <div>
+                                                    <p className="text-[8px] font-bold uppercase tracking-widest text-primary-muted/70">Eligible orders</p>
+                                                    <p className="mt-1 text-xs font-black">{settlementSummary.totalOrders || 0}</p>
+                                                </div>
+                                            </div>
+                                        )}
+                                        {settlementLoading && <p className="mt-3 text-[10px] font-bold">Loading commission ledger...</p>}
+                                        {settlementError && (
+                                            <p role="alert" className="mt-3 text-[10px] font-bold text-red-100">{settlementError}</p>
                                         )}
                                         {settlementSummary && !settlementSummary.canSettle && (
-                                            <p className="mt-2 text-[9px] font-bold text-red-100">
-                                                This month has no payable balance or requires settlement reconciliation.
+                                            <p className="mt-3 text-[10px] font-bold text-red-100">
+                                                {settlementSummary.message}
                                             </p>
+                                        )}
+                                        {settlementSummary?.settlementStatus === 'paid' && (
+                                            <div className="mt-3 border-t border-white/15 pt-3 text-[9px] font-bold text-primary-muted/80">
+                                                <p>
+                                                    Settled {settlementSummary.settledAt
+                                                        ? new Date(settlementSummary.settledAt).toLocaleString('en-IN')
+                                                        : ''}
+                                                </p>
+                                                {settlementSummary.transactionId && (
+                                                    <p className="mt-1 break-all">Reference: {settlementSummary.transactionId}</p>
+                                                )}
+                                            </div>
                                         )}
                                     </div>
                                 </div>
@@ -909,10 +965,10 @@ export default function AdminAgents() {
                                         <div className="p-5 bg-neutral-50 rounded-md border border-neutral-100 flex items-center justify-between">
                                             <div className="flex items-center gap-3 text-neutral-400">
                                                 <Calendar size={14} />
-                                                <span className="text-[10px] font-black uppercase tracking-widest">Timestamp</span>
+                                                <span className="text-[10px] font-black uppercase tracking-widest">Settlement Timestamp</span>
                                             </div>
-                                            <span className="text-[11px] font-black text-neutral-900 tabular-nums">
-                                                {new Date().toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }).toUpperCase()}
+                                            <span className="text-right text-[10px] font-bold text-neutral-600">
+                                                Recorded automatically when confirmed
                                             </span>
                                         </div>
                                     </div>
@@ -935,7 +991,7 @@ export default function AdminAgents() {
                                     >
                                         {payoutLoading ? <Loader2 className="animate-spin" size={16} /> : (
                                             <>
-                                                PROCEED PAYOUT CLEARANCE
+                                                CONFIRM SETTLEMENT
                                                 <ArrowUpRight size={16} className="group-hover:translate-x-1 group-hover:-translate-y-1 transition-transform" />
                                             </>
                                         )}

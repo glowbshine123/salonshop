@@ -4,7 +4,11 @@ import CommissionTransaction from '../models/CommissionTransaction.js';
 import User from '../models/User.js';
 import Settlement from '../models/Settlement.js';
 import { isSuccessfulRewardOrder } from '../utils/reward.util.js';
-import { isClosedSettlementMonth, roundCurrency } from '../utils/settlement.util.js';
+import {
+    isClosedSettlementMonth,
+    roundCurrency,
+    summarizePendingCommissionEntries
+} from '../utils/settlement.util.js';
 
 const refreshUnclaimedSettlement = async (agentId, month, session) => {
     const settlement = await Settlement.findOne({ agentId, month }).session(session);
@@ -14,17 +18,13 @@ const refreshUnclaimedSettlement = async (agentId, month, session) => {
         agentId,
         month,
         status: 'PENDING'
-    }).select('amount orderId').session(session);
-    const amount = roundCurrency(
-        pendingTransactions.reduce((sum, transaction) => sum + transaction.amount, 0)
-    );
-    const totalOrders = new Set(
-        pendingTransactions.map((transaction) => transaction.orderId.toString())
-    ).size;
+    }).select('amount orderId transactionType').session(session);
+    const { amount, totalCommissions, totalOrders } =
+        summarizePendingCommissionEntries(pendingTransactions);
     const previousStatus = settlement.status;
 
     settlement.amount = amount > 0 ? amount : 0;
-    settlement.totalCommissions = pendingTransactions.length;
+    settlement.totalCommissions = totalCommissions;
     settlement.totalOrders = totalOrders;
     if (pendingTransactions.length === 0 || amount <= 0) {
         if (settlement.status === 'pending') settlement.status = 'cancelled';

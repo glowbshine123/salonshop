@@ -13,7 +13,9 @@ import {
     isValidSettlementMonth,
     isValidTransactionId,
     getPreviousSettlementMonth,
-    roundCurrency
+    roundCurrency,
+    summarizePendingCommissionEntries,
+    buildUnsettledCommissionSummary
 } from '../utils/settlement.util.js';
 
 /**
@@ -49,14 +51,15 @@ export const processMonthlySettlement = async (manualMonth = null) => {
                 agentId: agent._id,
                 month: targetMonth,
                 status: 'PENDING'
-            }).select('amount orderId');
+            }).select('amount orderId transactionType');
 
             if (pendingTransactions.length === 0) {
                 results.skipped++;
                 continue;
             }
 
-            const amount = roundCurrency(pendingTransactions.reduce((sum, transaction) => sum + transaction.amount, 0));
+            const metrics = summarizePendingCommissionEntries(pendingTransactions);
+            const amount = metrics.amount;
             if (!Number.isFinite(amount) || amount <= 0) {
                 results.failed++;
                 continue;
@@ -68,7 +71,7 @@ export const processMonthlySettlement = async (manualMonth = null) => {
                 continue;
             }
             if (roundCurrency(settlement.amount) !== amount ||
-                settlement.totalCommissions !== pendingTransactions.length) {
+                ![metrics.totalCommissions, pendingTransactions.length].includes(settlement.totalCommissions)) {
                 console.error(`Settlement ledger mismatch for agent ${agent._id}, month ${targetMonth}.`);
                 results.failed++;
                 continue;
@@ -198,7 +201,7 @@ async function claimMonthlySettlement(settlement, pendingTransactions) {
 async function getOrCreateMonthlySettlement(agentId, month, pendingTransactions, amount) {
     const settlementId = new mongoose.Types.ObjectId();
     const setid = `SET-${settlementId.toString().slice(-8).toUpperCase()}`;
-    const totalOrders = new Set(pendingTransactions.map((transaction) => transaction.orderId.toString())).size;
+    const metrics = summarizePendingCommissionEntries(pendingTransactions);
     try {
         return await Settlement.findOneAndUpdate(
             { agentId, month },
@@ -210,8 +213,8 @@ async function getOrCreateMonthlySettlement(agentId, month, pendingTransactions,
                     month,
                     amount,
                     status: 'pending',
-                    totalOrders,
-                    totalCommissions: pendingTransactions.length,
+                    totalOrders: metrics.totalOrders,
+                    totalCommissions: metrics.totalCommissions,
                     statusHistory: [{
                         status: 'pending',
                         source: 'system',
@@ -279,46 +282,89 @@ export const getUnsettledCommissionSummary = async (agentId, month = getPrevious
     const agent = await User.findOne({ _id: agentId, role: 'AGENT' }).select('_id').lean();
     if (!agent) throw new Error('Agent not found.');
 
-    const [summary] = await CommissionTransaction.aggregate([
-        { $match: { agentId: new mongoose.Types.ObjectId(agentId), month, status: 'PENDING' } },
+    const [ledger = {}] = await CommissionTransaction.aggregate([
+        { $match: { agentId: new mongoose.Types.ObjectId(agentId), month } },
         {
             $group: {
                 _id: null,
-                amount: { $sum: '$amount' },
-                totalCommissions: { $sum: 1 },
-                orderIds: { $addToSet: '$orderId' }
+                unsettledAmount: {
+                    $sum: { $cond: [{ $eq: ['$status', 'PENDING'] }, '$amount', 0] }
+                },
+                processingAmount: {
+                    $sum: { $cond: [{ $eq: ['$status', 'PROCESSING'] }, '$amount', 0] }
+                },
+                settledCommissionAmount: {
+                    $sum: {
+                        $cond: [{
+                            $and: [
+                                { $eq: ['$status', 'SETTLED'] },
+                                { $ne: [{ $ifNull: ['$transactionType', 'CREDIT'] }, 'REVERSAL'] }
+                            ]
+                        }, '$amount', 0]
+                    }
+                },
+                totalEarned: {
+                    $sum: {
+                        $cond: [{
+                            $and: [
+                                { $in: ['$status', ['PENDING', 'PROCESSING', 'SETTLED']] },
+                                { $ne: [{ $ifNull: ['$transactionType', 'CREDIT'] }, 'REVERSAL'] }
+                            ]
+                        }, '$amount', 0]
+                    }
+                },
+                totalCommissions: {
+                    $sum: {
+                        $cond: [{
+                            $and: [
+                                { $in: ['$status', ['PENDING', 'PROCESSING', 'SETTLED']] },
+                                { $ne: [{ $ifNull: ['$transactionType', 'CREDIT'] }, 'REVERSAL'] }
+                            ]
+                        }, 1, 0]
+                    }
+                },
+                orderIds: {
+                    $addToSet: {
+                        $cond: [{
+                            $and: [
+                                { $in: ['$status', ['PENDING', 'PROCESSING', 'SETTLED']] },
+                                { $ne: [{ $ifNull: ['$transactionType', 'CREDIT'] }, 'REVERSAL'] }
+                            ]
+                        }, '$orderId', null]
+                    }
+                },
+                pendingEntryCount: {
+                    $sum: { $cond: [{ $eq: ['$status', 'PENDING'] }, 1, 0] }
+                },
+                pendingOrderIds: {
+                    $addToSet: {
+                        $cond: [{ $eq: ['$status', 'PENDING'] }, '$orderId', null]
+                    }
+                }
             }
         },
         {
             $project: {
-                amount: 1,
+                unsettledAmount: 1,
+                processingAmount: 1,
+                settledCommissionAmount: 1,
+                totalEarned: 1,
                 totalCommissions: 1,
-                totalOrders: { $size: '$orderIds' }
+                pendingEntryCount: 1,
+                totalOrders: { $size: { $setDifference: ['$orderIds', [null]] } },
+                pendingOrders: { $size: { $setDifference: ['$pendingOrderIds', [null]] } }
             }
         }
     ]);
     const settlement = await Settlement.findOne({ agentId, month }).select(
-        'amount totalCommissions totalOrders status'
+        'amount totalCommissions totalOrders status settledAt transactionId'
     ).lean();
-    const amount = roundCurrency(summary?.amount || 0);
-    const totalCommissions = summary?.totalCommissions || 0;
-    const totalOrders = summary?.totalOrders || 0;
-    const hasConflictingSettlement = settlement && (
-        ['paid', 'processing'].includes(settlement.status) ||
-        roundCurrency(settlement.amount) !== amount ||
-        settlement.totalCommissions !== totalCommissions ||
-        settlement.totalOrders !== totalOrders
-    );
-
-    return {
+    return buildUnsettledCommissionSummary({
         agentId: agent._id,
         month,
-        amount,
-        totalCommissions,
-        totalOrders,
-        canSettle: amount > 0 && !hasConflictingSettlement,
-        settlementStatus: settlement?.status || null
-    };
+        ledger,
+        settlement
+    });
 };
 
 /**
@@ -365,20 +411,17 @@ export const createManualSettlement = async (data, adminId) => {
                     agentId,
                     month,
                     status: 'PENDING'
-                }).select('amount orderId').session(session);
+                }).select('amount orderId transactionType').session(session);
                 if (pendingTransactions.length === 0) {
                     throw new Error('No unsettled commissions exist for this agent and month.');
                 }
 
-                const amount = roundCurrency(
-                    pendingTransactions.reduce((sum, transaction) => sum + transaction.amount, 0)
-                );
+                const metrics = summarizePendingCommissionEntries(pendingTransactions);
+                const amount = metrics.amount;
                 if (!Number.isFinite(amount) || amount <= 0) {
                     throw new Error('Pending commission total must be greater than zero.');
                 }
-                const totalOrders = new Set(
-                    pendingTransactions.map((transaction) => transaction.orderId.toString())
-                ).size;
+                const totalOrders = metrics.totalOrders;
 
                 if (settlement?.status === 'processing') {
                     throw new Error('A provider payout is already processing for this settlement.');
@@ -397,7 +440,7 @@ export const createManualSettlement = async (data, adminId) => {
                                 month,
                                 amount,
                                 totalOrders,
-                                totalCommissions: pendingTransactions.length,
+                                totalCommissions: metrics.totalCommissions,
                                 status: 'pending',
                                 statusHistory: [{
                                     status: 'pending',
@@ -412,8 +455,9 @@ export const createManualSettlement = async (data, adminId) => {
                 }
 
                 if (roundCurrency(settlement.amount) !== amount ||
-                    settlement.totalCommissions !== pendingTransactions.length ||
-                    settlement.totalOrders !== totalOrders) {
+                    ![metrics.totalCommissions, pendingTransactions.length].includes(settlement.totalCommissions) ||
+                    ![totalOrders, new Set(pendingTransactions.map((transaction) => transaction.orderId.toString())).size]
+                        .includes(settlement.totalOrders)) {
                     throw new Error('The pending commission ledger differs from the existing settlement; reconcile before paying.');
                 }
                 if (!canTransitionSettlementStatus(settlement.status, 'paid', {

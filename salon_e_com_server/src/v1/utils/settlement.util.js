@@ -70,6 +70,62 @@ export const canTransitionSettlementStatus = (currentStatus, newStatus, {
 
 export const roundCurrency = (amount) => Math.round((Number(amount) + Number.EPSILON) * 100) / 100;
 
+export const summarizePendingCommissionEntries = (entries = []) => {
+    const credits = entries.filter((entry) => entry.transactionType !== 'REVERSAL');
+    return {
+        amount: roundCurrency(entries.reduce((sum, entry) => sum + Number(entry.amount || 0), 0)),
+        totalCommissions: credits.length,
+        totalOrders: new Set(credits.map((entry) => entry.orderId?.toString()).filter(Boolean)).size
+    };
+};
+
+export const buildUnsettledCommissionSummary = ({ agentId, month, ledger = {}, settlement }) => {
+    const amount = roundCurrency(ledger.unsettledAmount || 0);
+    const totalEarned = roundCurrency(ledger.totalEarned || 0);
+    const totalCommissions = Number(ledger.totalCommissions || 0);
+    const totalOrders = Number(ledger.totalOrders || 0);
+    const alreadySettledAmount = settlement?.status === 'paid'
+        ? roundCurrency(settlement.amount || 0)
+        : roundCurrency(ledger.settledCommissionAmount || 0);
+    const settledOrProcessing = ['paid', 'processing'].includes(settlement?.status);
+    const settlementSnapshotMatches = !settlement || settledOrProcessing || (
+        roundCurrency(settlement.amount || 0) === amount &&
+        [totalCommissions, Number(ledger.pendingEntryCount || 0)].includes(Number(settlement.totalCommissions || 0)) &&
+        [totalOrders, Number(ledger.pendingOrders || 0)].includes(Number(settlement.totalOrders || 0))
+    );
+    const reconciliationRequired = !settlementSnapshotMatches;
+    const canSettle = amount > 0 && !settledOrProcessing && !reconciliationRequired;
+    let message = null;
+    if (reconciliationRequired) {
+        message = 'The commission ledger differs from the settlement record and requires reconciliation.';
+    } else if (settlement?.status === 'processing') {
+        message = 'A payout is already processing for this month.';
+    } else if (settlement?.status === 'paid') {
+        message = 'This month has already been settled.';
+    } else if (amount <= 0) {
+        message = 'This month has no payable commission balance.';
+    }
+
+    return {
+        agentId,
+        month,
+        totalEarned,
+        totalCommissions,
+        totalOrders,
+        alreadySettledAmount,
+        unsettledAmount: amount,
+        availablePayableBalance: canSettle ? amount : 0,
+        processingAmount: roundCurrency(ledger.processingAmount || 0),
+        amount,
+        canSettle,
+        reconciliationRequired,
+        settlementStatus: settlement?.status || null,
+        settledAt: settlement?.settledAt || null,
+        transactionId: settlement?.transactionId || null,
+        message
+    };
+};
+
 export const getCurrentSettlementMonth = (date = new Date()) => (
     `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
 );

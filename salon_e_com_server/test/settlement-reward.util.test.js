@@ -10,7 +10,9 @@ import {
     isValidPayoutMethod,
     isValidSettlementMonth,
     isValidTransactionId,
-    roundCurrency
+    roundCurrency,
+    summarizePendingCommissionEntries,
+    buildUnsettledCommissionSummary
 } from '../src/v1/utils/settlement.util.js';
 import { summarizeRewardWallet } from '../src/v1/utils/reward.util.js';
 
@@ -78,6 +80,76 @@ test('automated settlements retry confirmed failures but not admin rejections or
     }), false);
     assert.equal(isAutomatedSettlementRetryable({ status: 'processing' }), false);
     assert.equal(isAutomatedSettlementRetryable({ status: 'paid' }), false);
+});
+
+test('commission settlement metrics count credits and orders without counting reversals', () => {
+    assert.deepEqual(summarizePendingCommissionEntries([
+        { amount: 120, orderId: 'order-1', transactionType: 'CREDIT' },
+        { amount: 80, orderId: 'order-2', transactionType: 'CREDIT' },
+        { amount: -80, orderId: 'order-2', transactionType: 'REVERSAL' }
+    ]), {
+        amount: 120,
+        totalCommissions: 2,
+        totalOrders: 2
+    });
+});
+
+test('commission summary reports earned and settled ledger amounts without making them payable twice', () => {
+    const summary = buildUnsettledCommissionSummary({
+        agentId: 'agent-1',
+        month: '2026-11',
+        ledger: {
+            totalEarned: 1500,
+            totalCommissions: 3,
+            totalOrders: 3,
+            unsettledAmount: 1000,
+            settledCommissionAmount: 500,
+            pendingEntryCount: 2,
+            pendingOrders: 2
+        },
+        settlement: { status: 'pending', amount: 1000, totalCommissions: 2, totalOrders: 2 }
+    });
+    assert.equal(summary.totalEarned, 1500);
+    assert.equal(summary.alreadySettledAmount, 500);
+    assert.equal(summary.unsettledAmount, 1000);
+    assert.equal(summary.availablePayableBalance, 1000);
+    assert.equal(summary.canSettle, true);
+
+    const paidSummary = buildUnsettledCommissionSummary({
+        agentId: 'agent-1',
+        month: '2026-11',
+        ledger: {
+            totalEarned: 1500,
+            totalCommissions: 3,
+            totalOrders: 3,
+            settledCommissionAmount: 1500
+        },
+        settlement: { status: 'paid', amount: 1500 }
+    });
+    assert.equal(paidSummary.alreadySettledAmount, 1500);
+    assert.equal(paidSummary.availablePayableBalance, 0);
+    assert.equal(paidSummary.canSettle, false);
+});
+
+test('commission summary identifies stale settlement snapshots and processing payouts', () => {
+    const stale = buildUnsettledCommissionSummary({
+        agentId: 'agent-1',
+        month: '2026-11',
+        ledger: { unsettledAmount: 100, pendingEntryCount: 1, totalCommissions: 1, totalOrders: 1 },
+        settlement: { status: 'pending', amount: 150, totalCommissions: 1, totalOrders: 1 }
+    });
+    assert.equal(stale.reconciliationRequired, true);
+    assert.equal(stale.availablePayableBalance, 0);
+
+    const processing = buildUnsettledCommissionSummary({
+        agentId: 'agent-1',
+        month: '2026-11',
+        ledger: { processingAmount: 100 },
+        settlement: { status: 'processing', amount: 100 }
+    });
+    assert.equal(processing.processingAmount, 100);
+    assert.equal(processing.availablePayableBalance, 0);
+    assert.equal(processing.message, 'A payout is already processing for this month.');
 });
 
 test('reward wallet totals use ledger-derived and transaction-derived values', () => {
