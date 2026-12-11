@@ -1,5 +1,8 @@
 import * as userService from '../services/user.service.js';
+import CommissionTransaction from '../models/CommissionTransaction.js';
 import User from '../models/User.js';
+import { summarizeCurrentMonthPendingCommissions } from '../services/commission.service.js';
+import { getCurrentSettlementMonth } from '../utils/settlement.util.js';
 
 export const getProfile = async (req, res) => {
     try {
@@ -156,6 +159,16 @@ export const getUsers = async (req, res) => {
         const salonOwnerIds = users.filter(u => u.role === 'SALON_OWNER').map(u => u._id);
 
         const agentProfiles = await AgentProfile.find({ userId: { $in: agentIds } }).lean();
+        const currentMonth = getCurrentSettlementMonth();
+        const currentMonthTransactions = agentIds.length
+            ? await CommissionTransaction.find({
+                agentId: { $in: agentIds },
+                month: currentMonth,
+                status: 'PENDING',
+                transactionType: { $ne: 'REVERSAL' }
+            }).select('agentId orderId amount transactionType status createdAt').lean()
+            : [];
+        const currentMonthEarnings = summarizeCurrentMonthPendingCommissions(currentMonthTransactions);
         const salonOwnerProfiles = await SalonOwnerProfile.find({ userId: { $in: salonOwnerIds } })
             .populate('agentId', 'firstName lastName email role avatarUrl')
             .lean();
@@ -186,7 +199,13 @@ export const getUsers = async (req, res) => {
         const usersWithProfiles = users.map(user => {
             const userObj = { ...user };
             if (user.role === 'AGENT') {
-                userObj.agentProfile = agentProfiles.find(p => p.userId.toString() === user._id.toString());
+                const profile = agentProfiles.find(p => p.userId.toString() === user._id.toString());
+                if (profile) {
+                    userObj.agentProfile = {
+                        ...profile,
+                        currentMonthEarnings: currentMonthEarnings.get(user._id.toString()) || 0
+                    };
+                }
             } else if (user.role === 'SALON_OWNER') {
                 const profile = salonOwnerProfiles.find(p => p.userId.toString() === user._id.toString());
                 if (profile) {

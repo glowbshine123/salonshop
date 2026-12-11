@@ -15,4 +15,13 @@ const commissionTransactionSchema = new mongoose.Schema({
     }
 }, { timestamps: true });
 
+commissionTransactionSchema.index(
+    { orderId: 1, transactionType: 1 },
+    {
+        unique: true,
+        partialFilterExpression: { transactionType: { $type: 'string' } },
+        name: 'unique_commission_type_per_order'
+    }
+);
+
 export default mongoose.models.CommissionTransaction || mongoose.model('CommissionTransaction', commissionTransactionSchema);
