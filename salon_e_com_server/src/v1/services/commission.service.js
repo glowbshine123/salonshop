@@ -259,7 +259,6 @@ export const summarizeCommissionLedger = ({ agentId, transactions, settlements, 
         availableByMonth: []
     };
     const byMonth = new Map();
-    const settledMonths = new Set(settlements.map((settlement) => settlement.month).filter(Boolean));
     const activeReversalOrderIds = new Set(uniqueTransactions
         .filter((transaction) => transaction.transactionType === 'REVERSAL' && transaction.status !== 'CANCELLED')
         .map((transaction) => transaction.orderId?.toString()));
@@ -269,10 +268,7 @@ export const summarizeCommissionLedger = ({ agentId, transactions, settlements, 
             ? -(transaction.pointsReversed || Math.round(Math.abs(transaction.amount)))
             : transaction.pointsCredited || Math.round(transaction.amount);
         if (transaction.status === 'PENDING') {
-            if (settledMonths.has(transaction.month)) {
-                summary.settled += transaction.amount;
-                summary.settledPoints += points;
-            } else if (isClosedSettlementMonth(transaction.month, asOf)) {
+            if (isClosedSettlementMonth(transaction.month, asOf)) {
                 summary.available += transaction.amount;
                 summary.availablePoints += points;
                 const monthSummary = byMonth.get(transaction.month) || { month: transaction.month, amount: 0, points: 0 };
