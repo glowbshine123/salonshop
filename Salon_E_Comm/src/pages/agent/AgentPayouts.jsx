@@ -155,9 +155,28 @@ export default function AgentPayouts() {
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 {[
                     {
-                        label: 'Available Commission',
-                        amount: commissionSummary?.available || 0,
-                        points: commissionSummary?.availablePoints || 0
+                        label: 'Unpaid Commission',
+                        amount: (commissionSummary?.available || 0) +
+                            (commissionSummary?.pending || 0) +
+                            (commissionSummary?.processing || 0),
+                        points: (commissionSummary?.lifetimePoints || 0) -
+                            (commissionSummary?.settledPoints || 0),
+                        detail: [
+                            `Payable now: ₹${Number(commissionSummary?.available || 0).toLocaleString('en-IN', {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2
+                            })}`,
+                            `Pending (not yet payable): ₹${Number(commissionSummary?.pending || 0).toLocaleString('en-IN', {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2
+                            })}`,
+                            commissionSummary?.processing > 0
+                                ? `Processing: ₹${Number(commissionSummary.processing).toLocaleString('en-IN', {
+                                    minimumFractionDigits: 2,
+                                    maximumFractionDigits: 2
+                                })}`
+                                : null
+                        ].filter(Boolean).join(' · ')
                     },
                     {
                         label: 'Pending Commission',
@@ -179,6 +198,11 @@ export default function AgentPayouts() {
                         <p className="text-[10px] font-black uppercase tracking-widest text-neutral-400">{item.label}</p>
                         <p className="text-2xl font-black text-neutral-900 mt-2">₹{Number(item.amount).toLocaleString()}</p>
                         <p className="text-[10px] font-bold text-neutral-500 mt-1">{Number(item.points).toLocaleString()} points</p>
+                        {item.detail && (
+                            <p className="text-[9px] font-semibold text-neutral-500 mt-2">
+                                {item.detail}
+                            </p>
+                        )}
                     </div>
                 ))}
                 <div className="bg-white rounded-lg border border-neutral-100 p-5 shadow-sm">
