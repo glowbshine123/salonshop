@@ -67,17 +67,35 @@ test('commission balances separate available, pending, settled, reversed, and li
         ]
     });
 
-    assert.equal(summary.available, 100);
-    assert.equal(summary.availablePoints, 100);
+    assert.equal(summary.available, 140);
+    assert.equal(summary.availablePoints, 140);
     assert.equal(summary.pending, 30);
     assert.equal(summary.pendingPoints, 30);
-    assert.equal(summary.settled, 110);
-    assert.equal(summary.settledPoints, 110);
+    assert.equal(summary.settled, 70);
+    assert.equal(summary.settledPoints, 70);
     assert.equal(summary.lifetimeCommission, 240);
     assert.equal(summary.lifetimeSettled, 110);
     assert.deepEqual(summary.availableByMonth, [
+        { month: '2026-10', amount: 40, points: 40 },
         { month: '2026-11', amount: 100, points: 100 }
     ]);
+});
+
+test('a paid settlement does not hide later pending commissions in the same open month', () => {
+    const summary = summarizeCommissionLedger({
+        agentId: 'agent-1',
+        asOf: new Date(2026, 11, 11),
+        transactions: [
+            { amount: 277, pointsCredited: 277, month: '2026-12', status: 'SETTLED', transactionType: 'CREDIT' },
+            { amount: 60.9, pointsCredited: 61, month: '2026-12', status: 'PENDING', transactionType: 'CREDIT' }
+        ],
+        settlements: [{ amount: 277, month: '2026-12' }]
+    });
+
+    assert.equal(summary.pending, 60.9);
+    assert.equal(summary.available, 0);
+    assert.equal(summary.settled, 277);
+    assert.equal(summary.lifetimeSettled, 277);
 });
 
 test('current-month agent earnings come from pending ledger credits, not stale profile totals', () => {
