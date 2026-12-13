@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLoading } from '../../context/LoadingContext';
 import { orderAPI, productAPI } from '../../services/apiService';
@@ -26,12 +26,7 @@ export default function MyOrdersPage() {
 
   const navigate = useNavigate();
 
-  useEffect(() => {
-    fetchOrders();
-    fetchUserReviews();
-  }, []);
-
-  const fetchOrders = async () => {
+  const fetchOrders = useCallback(async () => {
     if (!localStorage.getItem('token')) {
       navigate('/auth/signin');
       return;
@@ -51,9 +46,9 @@ export default function MyOrdersPage() {
       setLoading(false);
       finishLoading();
     }
-  };
+  }, [finishLoading, navigate]);
 
-  const fetchUserReviews = async () => {
+  const fetchUserReviews = useCallback(async () => {
     try {
       const res = await productAPI.getMyReviews();
       const reviews = res.data || [];
@@ -62,7 +57,12 @@ export default function MyOrdersPage() {
     } catch (err) {
       console.error("Failed to fetch user reviews", err);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    fetchOrders();
+    fetchUserReviews();
+  }, [fetchOrders, fetchUserReviews]);
 
   const handleOpenReview = (item) => {
     setSelectedProduct(item);
@@ -344,6 +344,31 @@ export default function MyOrdersPage() {
                                     {order.paymentMethod || '—'}
                                   </span>
                                 </div>
+                              </div>
+                              <div className="bg-card p-5 rounded-2xl border border-border shadow-sm">
+                                <h5 className="text-[10px] font-black uppercase tracking-widest text-muted-foreground mb-4">
+                                  Order history
+                                </h5>
+                                <ol className="space-y-3">
+                                  {[...(order.timeline || [])]
+                                    .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp))
+                                    .map((event, index) => (
+                                      <li key={`${event.status}-${event.timestamp}-${index}`} className="flex gap-3">
+                                        <span className="mt-1 h-2 w-2 rounded-full bg-primary shrink-0" />
+                                        <div>
+                                          <p className="text-[10px] font-black uppercase tracking-wider text-foreground">
+                                            {event.status}
+                                          </p>
+                                          {event.note && <p className="text-xs text-muted-foreground mt-1">{event.note}</p>}
+                                          {event.timestamp && (
+                                            <time className="text-[10px] text-muted-foreground">
+                                              {new Date(event.timestamp).toLocaleString('en-IN')}
+                                            </time>
+                                          )}
+                                        </div>
+                                      </li>
+                                    ))}
+                                </ol>
                               </div>
                             </div>
 

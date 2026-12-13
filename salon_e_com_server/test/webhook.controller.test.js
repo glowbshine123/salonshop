@@ -2,6 +2,7 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import express from 'express';
+import mongoose from 'mongoose';
 import Order from '../src/v1/models/Order.js';
 import RazorpayWebhookEvent from '../src/v1/models/RazorpayWebhookEvent.js';
 import { handleRazorpayWebhook } from '../src/v1/controllers/webhook.controller.js';
@@ -17,8 +18,10 @@ const originalEventCreate = RazorpayWebhookEvent.create;
 const originalEventFindOne = RazorpayWebhookEvent.findOne;
 const originalEventFindOneAndUpdate = RazorpayWebhookEvent.findOneAndUpdate;
 const originalOrderFindOne = Order.findOne;
+const originalOrderFindById = Order.findById;
 const originalOrderFindOneAndUpdate = Order.findOneAndUpdate;
 const originalOrderUpdateOne = Order.updateOne;
+const originalStartSession = mongoose.startSession;
 
 RazorpayWebhookEvent.create = async (data) => {
     if (failEventWrites) throw new Error('test database unavailable');
@@ -49,13 +52,35 @@ RazorpayWebhookEvent.findOneAndUpdate = async ({ eventId }) => {
 };
 
 Order.findOne = async () => activeOrder;
+Order.findById = () => Object.assign(Promise.resolve(activeOrder), {
+    session: async () => activeOrder
+});
 const queryAllowsPaymentUpdate = (query) => {
     const condition = query?.paymentStatus;
     if (condition?.$nin?.includes(activeOrder.paymentStatus)) return false;
     if (typeof condition === 'string' && condition !== activeOrder.paymentStatus) return false;
+    const refundId = query?.['paymentDetails.refundIds']?.$ne;
+    if (refundId && activeOrder.paymentDetails.refundIds.includes(refundId)) return false;
     return true;
 };
 const applyUpdate = (update) => {
+    if (update.$addToSet) {
+        for (const [path, value] of Object.entries(update.$addToSet)) {
+            const parts = path.split('.');
+            const field = parts.pop();
+            const target = parts.reduce((result, part) => result[part], activeOrder);
+            target[field] ||= [];
+            if (!target[field].includes(value)) target[field].push(value);
+        }
+    }
+    if (update.$push) {
+        for (const [path, value] of Object.entries(update.$push)) {
+            const parts = path.split('.');
+            const field = parts.pop();
+            const target = parts.reduce((result, part) => result[part], activeOrder);
+            target[field].push(value);
+        }
+    }
     if (update.$inc) {
         activeOrder.paymentDetails.refundedAmount += update.$inc['paymentDetails.refundedAmount'];
     }
@@ -78,14 +103,20 @@ Order.updateOne = async (query, update) => {
     applyUpdate(update);
     return { modifiedCount: 1 };
 };
+mongoose.startSession = async () => ({
+    withTransaction: async (operation) => operation(),
+    endSession: async () => {}
+});
 
 after(() => {
     RazorpayWebhookEvent.create = originalEventCreate;
     RazorpayWebhookEvent.findOne = originalEventFindOne;
     RazorpayWebhookEvent.findOneAndUpdate = originalEventFindOneAndUpdate;
     Order.findOne = originalOrderFindOne;
+    Order.findById = originalOrderFindById;
     Order.findOneAndUpdate = originalOrderFindOneAndUpdate;
     Order.updateOne = originalOrderUpdateOne;
+    mongoose.startSession = originalStartSession;
     delete process.env.RAZORPAY_WEBHOOK_SECRET;
 });
 
@@ -99,8 +130,10 @@ const makeOrder = (overrides = {}) => ({
     paymentDetails: {
         paymentGatewayOrderId: 'order_test_1',
         razorpay_payment_id: 'pay_test_1',
-        refundedAmount: 0
+        refundedAmount: 0,
+        refundIds: []
     },
+    timeline: [],
     items: [],
     save: async () => {
         orderSaveCount += 1;
@@ -262,7 +295,23 @@ test('updates partial and full refund payment status', async () => {
     const full = await invokeWebhook(refundEvent('evt_refund_2', 600));
     assert.equal(full.statusCode, 200);
     assert.equal(activeOrder.paymentStatus, 'REFUNDED');
-    assert.equal(activeOrder.status, 'PROCESSING');
+    assert.equal(activeOrder.status, 'REFUNDED');
+    assert.equal(activeOrder.paymentDetails.refundedAmount, 1000);
+
+    const duplicate = await invokeWebhook({
+        id: 'evt_refund_2_duplicate',
+        event: 'refund.processed',
+        payload: {
+            refund: {
+                entity: {
+                    id: 'rfnd_evt_refund_2',
+                    payment_id: 'pay_test_1',
+                    amount: 600
+                }
+            }
+        }
+    });
+    assert.equal(duplicate.statusCode, 200);
     assert.equal(activeOrder.paymentDetails.refundedAmount, 1000);
 });
 

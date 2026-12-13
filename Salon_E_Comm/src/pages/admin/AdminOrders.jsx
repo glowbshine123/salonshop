@@ -117,7 +117,8 @@ export default function AdminOrders() {
             setAssigningOrderId(null);
             toast.success('Agent executive assigned to shipment');
             fetchData();
-        } catch (err) {
+        } catch (error) {
+            toast.error(error.response?.data?.message || 'Failed to assign agent.');
         }
     };
 
@@ -127,7 +128,32 @@ export default function AdminOrders() {
             toast.success(`Order status updated to ${newStatus}`);
             setActiveActionId(null); // Close dropdown
             fetchData();
-        } catch (err) {
+        } catch (error) {
+            toast.error(error.response?.data?.message || 'Failed to update order status.');
+        }
+    };
+
+    const handleReopenOrder = async (order) => {
+        if (!window.confirm(`Reopen order ${order.orderNumber}? Stock and payment history will be checked.`)) return;
+        try {
+            await orderAPI.reopen(order._id);
+            toast.success('Order reopened using its prior valid status.');
+            setActiveActionId(null);
+            fetchData();
+        } catch (error) {
+            toast.error(error.response?.data?.message || 'Failed to reopen order.');
+        }
+    };
+
+    const handleConfirmCodCollection = async (order) => {
+        if (!window.confirm(`Confirm that COD payment for order ${order.orderNumber} was collected and verified?`)) return;
+        try {
+            await orderAPI.confirmCodCollection(order._id);
+            toast.success('COD collection verified.');
+            setActiveActionId(null);
+            fetchData();
+        } catch (error) {
+            toast.error(error.response?.data?.message || 'Failed to confirm COD collection.');
         }
     };
 
@@ -171,17 +197,19 @@ export default function AdminOrders() {
         );
     };
 
-    const StatusSelect = ({ currentStatus, onUpdate }) => (
-        <select
-            value={currentStatus}
-            onChange={(e) => onUpdate(e.target.value)}
-            className="bg-transparent text-[9px] font-black uppercase tracking-widest border-none outline-none cursor-pointer text-neutral-600 hover:text-primary transition-colors appearance-none"
-        >
-            {['PENDING', 'PAID', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'COMPLETED', 'CANCELLED'].map(s => (
-                <option key={s} value={s}>{s}</option>
-            ))}
-        </select>
-    );
+    const getAvailableTransitions = (order) => {
+        const transitions = {
+            PAYMENT_PENDING: ['CANCELLED'],
+            PENDING: ['PAID', 'PROCESSING', 'CANCELLED'],
+            PAID: ['PROCESSING', 'CANCELLED'],
+            PROCESSING: ['SHIPPED', 'CANCELLED'],
+            SHIPPED: ['DELIVERED'],
+            DELIVERED: ['COMPLETED']
+        };
+        return (transitions[order.status] || []).filter(
+            (status) => status !== 'PAID' || order.paymentStatus === 'PAID'
+        );
+    };
 
     return (
         <>
@@ -334,6 +362,9 @@ export default function AdminOrders() {
                                             <td className="px-6 py-5">
                                                 <div className="flex flex-col items-center gap-1.5">
                                                     {getStatusBadge(order.status)}
+                                                    <span className="text-[9px] font-bold uppercase tracking-wider text-neutral-400">
+                                                        Payment: {order.paymentStatus || 'UNPAID'}
+                                                    </span>
                                                 </div>
                                             </td>
                                             <td className="px-6 py-5 text-right">
@@ -379,7 +410,31 @@ export default function AdminOrders() {
                                                                             Refund Payment
                                                                         </button>
                                                                     )}
-                                                                    {['PENDING', 'PAID', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'COMPLETED', 'CANCELLED'].map(s => (
+                                                                    {order.status === 'CANCELLED' && (
+                                                                        <button
+                                                                            onClick={(e) => {
+                                                                                e.stopPropagation();
+                                                                                handleReopenOrder(order);
+                                                                            }}
+                                                                            className="w-full text-left px-3 py-2 rounded-lg text-[8px] font-bold uppercase tracking-widest text-primary hover:bg-primary/10 transition-all mb-1"
+                                                                        >
+                                                                            Reopen / Reactivate
+                                                                        </button>
+                                                                    )}
+                                                                    {order.paymentMethod === 'COD' &&
+                                                                        ['DELIVERED', 'COMPLETED'].includes(order.status) &&
+                                                                        order.paymentStatus === 'UNPAID' && (
+                                                                            <button
+                                                                                onClick={(e) => {
+                                                                                    e.stopPropagation();
+                                                                                    handleConfirmCodCollection(order);
+                                                                                }}
+                                                                                className="w-full text-left px-3 py-2 rounded-lg text-[8px] font-bold uppercase tracking-widest text-emerald-700 hover:bg-emerald-50 transition-all mb-1"
+                                                                            >
+                                                                                Confirm COD Collected
+                                                                            </button>
+                                                                        )}
+                                                                    {getAvailableTransitions(order).map(s => (
                                                                         <button
                                                                             key={s}
                                                                             onClick={(e) => {

@@ -136,6 +136,8 @@ export const orderAPI = {
     create: (orderData) => api.post('/orders', orderData),
     cancel: (id) => api.post(`/orders/${id}/cancel`),
     updateStatus: (id, status) => api.patch(`/orders/${id}/status`, { status }),
+    reopen: (id) => api.post(`/orders/${id}/reopen`),
+    confirmCodCollection: (id) => api.post(`/orders/${id}/cod-collection`),
     getUnreadCount: () => api.get('/orders/unread-count'),
     markAsViewed: () => api.patch('/orders/mark-as-viewed'),
 };

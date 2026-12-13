@@ -3,6 +3,8 @@ import Product from '../models/Product.js';
 import User from '../models/User.js';
 import { ObjectId } from 'mongodb';
 import * as notificationService from './notification.service.js';
+import { canTransitionOrderStatus, getReopenStatus } from '../utils/order.util.js';
+import { withTransaction } from '../utils/transaction.util.js';
 
 export const createOrder = async (userId, orderData) => {
     const { items, referralCode, shippingAddress, paymentMethod } = orderData;
@@ -220,7 +222,7 @@ export const createOrder = async (userId, orderData) => {
         return order;
     }
 
-    if (salonRewardPointsAmount > 0 && String(order.paymentMethod).toUpperCase() !== 'COD') {
+    if (salonRewardPointsAmount > 0) {
         const rewardService = await import('./reward.service.js');
         await rewardService.lockOrderRewards(order._id);
     }
@@ -274,7 +276,6 @@ export const getMyOrders = async (userId, filters = {}) => {
 
     const total = await Order.countDocuments(query);
     const orders = await Order.find(query)
-        .select('-timeline')
         .populate('agentId', 'firstName lastName email')
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
@@ -290,7 +291,6 @@ export const getMyOrders = async (userId, filters = {}) => {
 
 export const getMyOrderById = async (userId, orderId) => {
     const order = await Order.findOne({ _id: orderId, customerId: userId })
-        .select('-timeline')
         .populate('agentId', 'firstName lastName email');
     if (!order) {
         const error = new Error('Order not found');
@@ -374,23 +374,32 @@ export const getAllOrders = async (filters = {}) => {
 };
 
 export const finalizeOrder = async (orderId) => {
-    const order = await Order.findOneAndUpdate(
-        { _id: orderId, status: 'PAYMENT_PENDING' },
-        {
-            $set: { status: 'PENDING', paymentStatus: 'PAID' },
-            $push: { timeline: { status: 'PAID', note: 'Online payment verified. Order finalized.' } }
-        },
-        { new: true }
-    ) || await Order.findById(orderId);
-    if (!order) throw new Error('Order not found');
-    if (order.paymentStatus !== 'PAID' || !['PAYMENT_PENDING', 'PENDING'].includes(order.status)) {
-        return order;
-    }
+    let order;
+    await withTransaction(null, async (session) => {
+        order = await Order.findById(orderId).session(session);
+        if (!order) throw new Error('Order not found');
+        if (order.paymentStatus !== 'PAID') return;
 
-    const rewardService = await import('./reward.service.js');
-    await rewardService.lockOrderRewards(order._id);
-    if (order.pointsUsed > 0) {
-        await rewardService.executeRedemption(order.customerId, order._id, order.pointsUsed);
+        if (order.status === 'PAYMENT_PENDING' || order.status === 'PENDING') {
+            order.status = 'PAID';
+            order.timeline.push({
+                status: 'PAID',
+                note: 'Online payment verified. Order finalized.'
+            });
+            await order.save({ session });
+        }
+        if (!['PAID', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'COMPLETED'].includes(order.status)) return;
+
+        const rewardService = await import('./reward.service.js');
+        await rewardService.lockOrderRewards(order._id, session);
+        if (order.pointsUsed > 0) {
+            await rewardService.executeRedemption(order.customerId, order._id, order.pointsUsed, session);
+        }
+    });
+    if (!order) throw new Error('Order not found');
+    if (order.paymentStatus !== 'PAID' ||
+        !['PAID', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'COMPLETED'].includes(order.status)) {
+        return order;
     }
 
     // Clear Cart
@@ -433,115 +442,246 @@ export const finalizeOrder = async (orderId) => {
 };
 
 export const cancelPendingOrder = async (orderId) => {
-    const order = await Order.findOneAndUpdate(
-        { _id: orderId, status: 'PAYMENT_PENDING' },
-        {
-            $set: { status: 'CANCELLED' },
-            $push: { timeline: { status: 'CANCELLED', note: 'Unpaid order cancelled.' } }
-        },
-        { new: true }
-    );
-    if (!order) return;
-
-    // Restore reward points if used
-    if (order.pointsUsed > 0) {
-        try {
-            const rewardService = await import('./reward.service.js');
-            await rewardService.reverseRedemption(order._id);
-        } catch (err) {
-            console.error("Error reversing points for pending order:", err);
-        }
-    }
-
-    // Restore stock
-    if (!order.stockRestored) {
-        for (const item of order.items) {
-            await Product.findByIdAndUpdate(item.productId, { $inc: { inventoryCount: item.quantity } });
-        }
-        await Order.updateOne({ _id: order._id, stockRestored: { $ne: true } }, { $set: { stockRestored: true } });
-    }
+    const order = await Order.findById(orderId);
+    if (!order || order.status !== 'PAYMENT_PENDING') return;
+    return updateOrderStatus(orderId, 'CANCELLED');
 };
 
-export const updateOrderStatus = async (orderId, status) => {
+export const updateOrderStatus = async (orderId, status, adminId = null) => {
     const allowedStatuses = [
         'PAYMENT_PENDING', 'PENDING', 'PAID', 'PROCESSING', 'SHIPPED',
-        'DELIVERED', 'COMPLETED', 'CANCELLED', 'REFUNDED'
+        'DELIVERED', 'COMPLETED', 'CANCELLED'
     ];
     if (!allowedStatuses.includes(status)) throw new Error('Invalid order status.');
 
-    let order = await Order.findById(orderId);
-    if (!order) throw new Error('Order not found');
-    const isTerminal = ['CANCELLED', 'REFUNDED'].includes(order.status);
-    if (isTerminal && order.status !== status) {
-        throw new Error(`A ${order.status.toLowerCase()} order cannot transition to ${status}.`);
-    }
+    let order;
+    let changed = false;
+    await withTransaction(null, async (session) => {
+        order = await Order.findById(orderId).session(session);
+        if (!order) throw new Error('Order not found');
+        if (order.status === status) return;
+        if (!canTransitionOrderStatus(order.status, status)) {
+            throw new Error(`An order in ${order.status} cannot transition to ${status}.`);
+        }
+        if (status === 'PAID' && order.paymentStatus !== 'PAID') {
+            throw new Error('An order can only enter Paid after its payment is verified.');
+        }
 
-    if (order.status !== status) {
-        const updatedOrder = await Order.findOneAndUpdate(
-            { _id: orderId, status: order.status },
-            {
-                $set: { status },
-                $push: { timeline: { status, note: `Status updated to ${status}` } }
-            },
-            { new: true, runValidators: true }
-        );
-        if (!updatedOrder) {
-            const latestOrder = await Order.findById(orderId);
-            if (latestOrder?.status !== status) {
-                throw new Error('Order status changed concurrently; refresh and try again.');
+        order.status = status;
+        order.timeline.push({
+            status,
+            note: `Status updated to ${status}`,
+            ...(adminId ? { actorId: adminId } : {})
+        });
+        await order.save({ session });
+        changed = true;
+
+        if (status === 'DELIVERED' || status === 'COMPLETED') {
+            const rewardService = await import('./reward.service.js');
+            await rewardService.processOrderDeliveryRewards(order._id, session);
+            const commissionService = await import('./commission.service.js');
+            await commissionService.calculateCommission(order, session);
+        }
+
+        if (status === 'CANCELLED') {
+            await reverseOrderFinancialBenefits(order, session);
+            if (!order.stockRestored) {
+                for (const item of order.items) {
+                    const stockRestoration = await Product.updateOne(
+                        { _id: item.productId },
+                        { $inc: { inventoryCount: item.quantity } },
+                        { session }
+                    );
+                    if (!stockRestoration.modifiedCount) {
+                        throw new Error('Could not restore stock for a cancelled order item.');
+                    }
+                }
+                order.stockRestored = true;
+                await order.save({ session });
             }
         }
-        order = updatedOrder || await Order.findById(orderId);
-    }
-
-    if (status === 'DELIVERED' || status === 'COMPLETED') {
-        const rewardService = await import('./reward.service.js');
-        await rewardService.processOrderDeliveryRewards(order._id);
-        const commissionService = await import('./commission.service.js');
-        await commissionService.calculateCommission(order);
-    }
-
-    if (status === 'CANCELLED' || status === 'REFUNDED') {
-        await reverseOrderFinancialBenefits(order);
-
-        if (!order.stockRestored) {
-            for (const item of order.items) {
-                await Product.findByIdAndUpdate(item.productId, { $inc: { inventoryCount: item.quantity } });
-            }
-            order.stockRestored = true;
-            await order.save();
-        }
-    }
-
-    await notificationService.createNotification({
-        userId: order.customerId,
-        title: `Order ${status}`,
-        description: `Your order ${order.orderNumber} status has been updated to ${status}.`,
-        type: 'ORDER',
-        dedupeKey: `order-status:${order._id}:${status}:customer`
     });
 
-    if (status === 'CANCELLED' && order.agentId) {
+    if (changed) {
+        if (status === 'CANCELLED' && order.agentId) {
+            const commissionService = await import('./commission.service.js');
+            await commissionService.syncAgentStats(order.agentId);
+        }
         await notificationService.createNotification({
-            userId: order.agentId,
-            title: 'Order Cancelled',
-            description: `Order ${order.orderNumber} assigned to you has been cancelled.`,
+            userId: order.customerId,
+            title: `Order ${status}`,
+            description: `Your order ${order.orderNumber} status has been updated to ${status}.`,
             type: 'ORDER',
-            dedupeKey: `order-status:${order._id}:${status}:agent`
+            dedupeKey: `order-status:${order._id}:${status}:customer`
+        });
+
+        if (status === 'CANCELLED' && order.agentId) {
+            await notificationService.createNotification({
+                userId: order.agentId,
+                title: 'Order Cancelled',
+                description: `Order ${order.orderNumber} assigned to you has been cancelled.`,
+                type: 'ORDER',
+                dedupeKey: `order-status:${order._id}:${status}:agent`
+            });
+        }
+    }
+    const refreshedOrder = await Order.findById(order._id);
+    if (changed && ['DELIVERED', 'COMPLETED'].includes(status) &&
+        refreshedOrder?.salonRewardPoints?.isCredited) {
+        await notificationService.createNotification({
+            userId: refreshedOrder.customerId,
+            title: 'Rewards Earned!',
+            description: `You've earned ${refreshedOrder.salonRewardPoints.earned} points from your order.`,
+            type: 'REWARD',
+            dedupeKey: `rewards-earned:${refreshedOrder._id}`
         });
     }
-
-    return await Order.findById(order._id);
+    return refreshedOrder;
 };
 
-export const reverseOrderFinancialBenefits = async (order) => {
+export const reverseOrderFinancialBenefits = async (order, session = null) => {
     const rewardService = await import('./reward.service.js');
-    if (order.pointsUsed > 0) await rewardService.reverseRedemption(order._id);
+    if (order.pointsUsed > 0) await rewardService.reverseRedemption(order._id, session);
     if (order.salonRewardPoints?.earned > 0) {
-        await rewardService.reverseOrderRewards(order._id);
+        await rewardService.reverseOrderRewards(order._id, session);
     }
     const commissionService = await import('./commission.service.js');
-    await commissionService.deductCommission(order);
+    await commissionService.deductCommission(order, session);
+};
+
+export const reopenCancelledOrder = async (orderId, adminId) => {
+    let order;
+    await withTransaction(null, async (session) => {
+        const cancelledOrder = await Order.findById(orderId).session(session);
+        if (!cancelledOrder) throw new Error('Order not found.');
+        const targetStatus = getReopenStatus(cancelledOrder);
+        if (cancelledOrder.pointsUsed > 0) {
+            throw new Error('Orders redeemed with reward points require a separate reward recovery workflow.');
+        }
+        if (targetStatus === 'PAID' && cancelledOrder.paymentStatus !== 'PAID') {
+            throw new Error('Payment history does not support reopening this order as Paid.');
+        }
+
+        if (cancelledOrder.stockRestored) {
+            const quantitiesByProduct = new Map();
+            for (const item of cancelledOrder.items) {
+                const productId = item.productId.toString();
+                quantitiesByProduct.set(
+                    productId,
+                    (quantitiesByProduct.get(productId) || 0) + item.quantity
+                );
+            }
+            for (const [productId, quantity] of quantitiesByProduct) {
+                const stockReservation = await Product.updateOne(
+                    { _id: productId, inventoryCount: { $gte: quantity } },
+                    { $inc: { inventoryCount: -quantity } },
+                    { session }
+                );
+                if (!stockReservation.modifiedCount) {
+                    throw new Error('Insufficient stock is available to reopen this order.');
+                }
+            }
+        }
+
+        order = await Order.findOneAndUpdate(
+            { _id: cancelledOrder._id, status: 'CANCELLED', stockRestored: cancelledOrder.stockRestored },
+            {
+                $set: { status: targetStatus, stockRestored: false },
+                $push: {
+                    timeline: {
+                        status: targetStatus,
+                        note: `Order reopened by admin${adminId ? ` ${adminId}` : ''}; restored to its prior ${targetStatus} state.`,
+                        ...(adminId ? { actorId: adminId } : {})
+                    }
+                }
+            },
+            { new: true, runValidators: true, session }
+        );
+        if (!order) throw new Error('Order changed concurrently; refresh and try again.');
+
+        const rewardService = await import('./reward.service.js');
+        await rewardService.lockOrderRewards(order._id, session);
+    });
+    return Order.findById(order._id);
+};
+
+export const confirmCodCollection = async (orderId, adminId) => {
+    let order;
+    await withTransaction(null, async (session) => {
+        const currentOrder = await Order.findById(orderId).session(session);
+        if (!currentOrder) throw new Error('Order not found.');
+        if (currentOrder.paymentMethod !== 'COD') {
+            throw new Error('Only Cash on Delivery orders can use COD collection confirmation.');
+        }
+        if (!['DELIVERED', 'COMPLETED'].includes(currentOrder.status)) {
+            throw new Error('COD collection can only be confirmed after delivery.');
+        }
+        if (currentOrder.paymentStatus === 'PAID') {
+            order = currentOrder;
+            return;
+        }
+        if (currentOrder.paymentStatus !== 'UNPAID') {
+            throw new Error('This COD payment is not in an eligible unpaid state.');
+        }
+
+        order = await Order.findOneAndUpdate(
+            { _id: currentOrder._id, paymentStatus: 'UNPAID', status: currentOrder.status },
+            {
+                $set: {
+                    paymentStatus: 'PAID',
+                    'paymentDetails.codCollectionConfirmedAt': new Date(),
+                    'paymentDetails.codCollectionConfirmedBy': adminId
+                },
+                $push: {
+                    timeline: {
+                        status: 'COD_PAYMENT_CONFIRMED',
+                        note: 'COD collection verified by an admin.',
+                        actorId: adminId
+                    }
+                }
+            },
+            { new: true, runValidators: true, session }
+        );
+        if (!order) throw new Error('COD payment changed concurrently; refresh and try again.');
+
+        const rewardService = await import('./reward.service.js');
+        await rewardService.processOrderDeliveryRewards(order._id, session);
+        const commissionService = await import('./commission.service.js');
+        await commissionService.calculateCommission(order, session);
+    });
+    const refreshedOrder = await Order.findById(order._id);
+    if (refreshedOrder?.salonRewardPoints?.isCredited) {
+        await notificationService.createNotification({
+            userId: refreshedOrder.customerId,
+            title: 'Rewards Earned!',
+            description: `You've earned ${refreshedOrder.salonRewardPoints.earned} points from your order.`,
+            type: 'REWARD',
+            dedupeKey: `rewards-earned:${refreshedOrder._id}`
+        });
+    }
+    return refreshedOrder;
+};
+
+export const markOrderRefunded = async (orderId) => {
+    let order;
+    await withTransaction(null, async (session) => {
+        order = await Order.findById(orderId).session(session);
+        if (!order) throw new Error('Order not found.');
+        if (order.paymentStatus !== 'REFUNDED') {
+            throw new Error('Order cannot be marked refunded before payment refund confirmation.');
+        }
+        if (order.status !== 'REFUNDED') {
+            order.status = 'REFUNDED';
+            order.timeline.push({ status: 'REFUNDED', note: 'Full refund confirmed by payment provider.' });
+            await order.save({ session });
+        }
+        await reverseOrderFinancialBenefits(order, session);
+    });
+    if (order.agentId) {
+        const commissionService = await import('./commission.service.js');
+        await commissionService.syncAgentStats(order.agentId);
+    }
+    return Order.findById(order._id);
 };
 
 export const getUnreadOrdersCount = async () => {

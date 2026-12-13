@@ -10,8 +10,10 @@ import {
     resolveRewardPercentage,
     shouldLockOrderRewards,
     successfulRewardPaymentFilter,
-    summarizeRewardWallet
+    summarizeRewardWallet,
+    getRewardReversalPlan
 } from '../utils/reward.util.js';
+import { withTransaction } from '../utils/transaction.util.js';
 
 const getRewardConfig = async () => {
     let settings = await SystemSettings.findOne();
@@ -36,10 +38,6 @@ const getAvailableLedgerBalance = async (userId, session = null, debtOverride = 
     const profile = await profileQuery;
     return (result?.balance || 0) - (debtOverride ?? profile?.rewardPoints?.debt ?? 0);
 };
-
-const getCodOrderIds = async (userId) => (
-    Order.find({ customerId: userId, paymentMethod: 'COD' }).distinct('_id')
-);
 
 // --- 8. GET REWARD DATA (API Support) ---
 export const syncRewardStats = async (userId) => {
@@ -76,10 +74,6 @@ export const getRewardWallet = async (userId) => {
                 $match: {
                     userId,
                     type: { $in: ['REWARD_LOCKED', 'REWARD_EARNED', 'REWARD_REDEEMED', 'REWARD_EXPIRED'] },
-                    $or: [
-                        { type: { $nin: ['REWARD_LOCKED', 'REWARD_UNLOCKED'] } },
-                        { orderId: { $nin: await getCodOrderIds(userId) } }
-                    ],
                     status: { $in: ['PENDING', 'COMPLETED'] }
                 }
             },
@@ -120,7 +114,6 @@ export const getRewardTransactions = async (userId, page = 1, limit = 20) => {
     const skip = (safePage - 1) * safeLimit;
 
     // Filter for REWARD types
-    const codOrderIds = await getCodOrderIds(userId);
     const query = {
         userId,
         type: {
@@ -133,11 +126,7 @@ export const getRewardTransactions = async (userId, page = 1, limit = 20) => {
                 'REWARD_LOCKED',
                 'REWARD_UNLOCKED'
             ]
-        },
-        $or: [
-            { type: { $nin: ['REWARD_LOCKED', 'REWARD_UNLOCKED'] } },
-            { orderId: { $nin: codOrderIds } }
-        ]
+        }
     };
 
     const total = await RewardTransaction.countDocuments(query);
@@ -276,18 +265,17 @@ export const calculatePoints = async (userId, orderTotal, paymentMethod, pointsR
 };
 
 // --- 1.5 LOCK POINTS (On Checkout) ---
-export const lockOrderRewards = async (orderId) => {
-    const order = await Order.findById(orderId);
-    if (!order || !order.customerId || !order.salonRewardPoints ||
-        order.salonRewardPoints.earned <= 0 || !shouldLockOrderRewards(order)) return;
+export const lockOrderRewards = async (orderId, existingSession = null) => (
+    withTransaction(existingSession, async (session) => {
+            const order = await Order.findById(orderId).session(session);
+            if (!order || !order.customerId || !order.salonRewardPoints ||
+                order.salonRewardPoints.earned <= 0 || !shouldLockOrderRewards(order)) return;
 
-    const pointsToLock = order.salonRewardPoints.earned;
-    const session = await mongoose.startSession();
-    try {
-        await session.withTransaction(async () => {
+            const pointsToLock = order.salonRewardPoints.earned;
             const existing = await RewardTransaction.findOne({
                 orderId: order._id,
-                type: { $in: ['REWARD_EARNED', 'REWARD_LOCKED'] }
+                type: { $in: ['REWARD_EARNED', 'REWARD_LOCKED'] },
+                status: { $ne: 'CANCELLED' }
             }).session(session);
             if (existing) return;
 
@@ -305,18 +293,13 @@ export const lockOrderRewards = async (orderId) => {
                 description: `Rewards locked pending delivery for order #${order.orderNumber}`,
                 timeline: [{ status: 'PENDING', note: 'Rewards Locked' }]
             }], { session });
-        });
-    } finally {
-        await session.endSession();
-    }
-};
+    })
+);
 
 // --- 2. EARN POINTS (On Delivery) ---
-export const processOrderDeliveryRewards = async (orderId) => {
-    const session = await mongoose.startSession();
+export const processOrderDeliveryRewards = async (orderId, existingSession = null) => {
     let rewardNotice;
-    try {
-        await session.withTransaction(async () => {
+    await withTransaction(existingSession, async (session) => {
             const order = await Order.findById(orderId).session(session);
             if (!order || !order.customerId || !isSuccessfulRewardOrder(order)) return;
             if (order.salonRewardPoints?.isCredited) return;
@@ -370,7 +353,8 @@ export const processOrderDeliveryRewards = async (orderId) => {
 
             let transaction = await RewardTransaction.findOne({
                 orderId: order._id,
-                type: { $in: ['REWARD_EARNED', 'REWARD_LOCKED'] }
+                type: { $in: ['REWARD_EARNED', 'REWARD_LOCKED'] },
+                status: { $ne: 'CANCELLED' }
             }).session(session);
             if (transaction) {
                 transaction.type = 'REWARD_EARNED';
@@ -395,12 +379,9 @@ export const processOrderDeliveryRewards = async (orderId) => {
             order.salonRewardPoints.isCredited = true;
             await order.save({ session });
             rewardNotice = { userId: order.customerId, pointsToEarn, orderId: order._id };
-        });
-    } finally {
-        await session.endSession();
-    }
+    });
 
-    if (rewardNotice) {
+    if (rewardNotice && !existingSession) {
         await notificationService.createNotification({
             userId: rewardNotice.userId,
             title: 'Rewards Earned!',
@@ -443,12 +424,10 @@ export const validateRedemption = async (userId, pointsRequested, orderTotal, pa
 };
 
 // --- 5. FINALIZE REDEMPTION (Execute Deduction) ---
-export const executeRedemption = async (userId, orderId, pointsUsed) => {
+export const executeRedemption = async (userId, orderId, pointsUsed, existingSession = null) => {
     if (pointsUsed <= 0) return;
 
-    const session = await mongoose.startSession();
-    try {
-        await session.withTransaction(async () => {
+    await withTransaction(existingSession, async (session) => {
             const existingTransaction = await RewardTransaction.findOne({
                 orderId,
                 type: 'REWARD_REDEEMED'
@@ -509,16 +488,11 @@ export const executeRedemption = async (userId, orderId, pointsUsed) => {
                 description: `Redeemed ${pointsUsed} points for order #${orderId}`,
                 timeline: [{ status: 'COMPLETED', note: 'Points Deducted' }]
             }], { session });
-        });
-    } finally {
-        await session.endSession();
-    }
+    });
 };
 
-export const reverseOrderRewards = async (orderId) => {
-    const session = await mongoose.startSession();
-    try {
-        await session.withTransaction(async () => {
+export const reverseOrderRewards = async (orderId, existingSession = null) => (
+    withTransaction(existingSession, async (session) => {
             const order = await Order.findById(orderId).session(session);
             if (!order || !order.customerId || !order.salonRewardPoints || order.salonRewardPoints.earned <= 0) return;
 
@@ -528,6 +502,11 @@ export const reverseOrderRewards = async (orderId) => {
                 status: { $ne: 'CANCELLED' }
             }).session(session);
             if (!transaction) return;
+            const existingReversal = await RewardTransaction.findOne({
+                orderId: order._id,
+                type: 'REWARD_REVERSED'
+            }).sort({ createdAt: -1 }).session(session);
+            if (existingReversal && existingReversal.createdAt > transaction.createdAt) return;
 
             const profile = await SalonOwnerProfile.findOneAndUpdate(
                 { userId: order.customerId },
@@ -536,7 +515,10 @@ export const reverseOrderRewards = async (orderId) => {
             );
             if (profile) {
                 if (!profile.rewardPoints) profile.rewardPoints = {};
+                let pointsRemovedFromBalance = 0;
+                let pointsAlreadySpent = 0;
                 if (transaction.type === 'REWARD_LOCKED' && transaction.status === 'PENDING') {
+                    pointsRemovedFromBalance = transaction.amount;
                     profile.rewardPoints.locked = Math.max(
                         0,
                         (profile.rewardPoints.locked || 0) - transaction.amount
@@ -556,27 +538,16 @@ export const reverseOrderRewards = async (orderId) => {
                             type: 'REWARD_EXPIRED',
                             status: 'COMPLETED'
                         }).session(session);
-                        let pointsToClawBack = Math.max(0,
-                            transaction.amount - ledger.pointsRemaining - (expiredTransaction?.amount || 0));
+                        const reversalPlan = getRewardReversalPlan({
+                            earnedPoints: transaction.amount,
+                            remainingPoints: ledger.pointsRemaining,
+                            expiredPoints: expiredTransaction?.amount || 0
+                        });
+                        pointsRemovedFromBalance = reversalPlan.pointsRemovedFromBalance;
+                        pointsAlreadySpent = reversalPlan.pointsAlreadySpent;
                         ledger.pointsRemaining = 0;
                         ledger.status = 'CANCELLED';
                         await ledger.save({ session });
-
-                        const otherLedgers = await RewardLedger.find({
-                            userId: order.customerId,
-                            orderId: { $ne: order._id },
-                            status: 'ACTIVE',
-                            pointsRemaining: { $gt: 0 }
-                        }).sort({ expiresAt: 1 }).session(session);
-                        for (const otherLedger of otherLedgers) {
-                            if (pointsToClawBack <= 0) break;
-                            const deduction = Math.min(otherLedger.pointsRemaining, pointsToClawBack);
-                            otherLedger.pointsRemaining -= deduction;
-                            if (otherLedger.pointsRemaining === 0) otherLedger.status = 'FULLY_REDEEMED';
-                            await otherLedger.save({ session });
-                            pointsToClawBack -= deduction;
-                        }
-                        profile.rewardPoints.debt = (profile.rewardPoints.debt || 0) + pointsToClawBack;
                     }
                     profile.rewardPoints.totalLifetimeEarned = Math.max(
                         0,
@@ -595,10 +566,10 @@ export const reverseOrderRewards = async (orderId) => {
                     userId: order.customerId,
                     orderId: order._id,
                     type: 'REWARD_REVERSED',
-                    amount: transaction.amount,
+                    amount: pointsRemovedFromBalance,
                     status: 'COMPLETED',
-                    description: `Rewards reversed for order #${order.orderNumber}`,
-                    timeline: [{ status: 'COMPLETED', note: 'Order rewards reversed' }]
+                    description: `Order #${order.orderNumber} rewards invalidated; ${pointsRemovedFromBalance} unspent points removed and ${pointsAlreadySpent} already-spent points left untouched.`,
+                    timeline: [{ status: 'COMPLETED', note: 'Order reward reversal recorded' }]
                 }], { session });
 
                 profile.rewardPoints.available = await getAvailableLedgerBalance(
@@ -608,21 +579,22 @@ export const reverseOrderRewards = async (orderId) => {
                 );
                 await profile.save({ session });
             }
-        });
-    } finally {
-        await session.endSession();
-    }
-};
+    })
+);
 
 export const reverseLockedRewards = reverseOrderRewards;
 
 // --- 6. REVERSE REDEMPTION (On Refund/Cancel) ---
-export const reverseRedemption = async (orderId) => {
-    const session = await mongoose.startSession();
-    try {
-        await session.withTransaction(async () => {
+export const reverseRedemption = async (orderId, existingSession = null) => (
+    withTransaction(existingSession, async (session) => {
             const order = await Order.findById(orderId).session(session);
             if (!order || !order.pointsUsed || order.pointsUsed <= 0) return;
+
+            const existingRefund = await RewardTransaction.findOne({
+                orderId: order._id,
+                type: 'REWARD_REDEMPTION_REFUNDED'
+            }).session(session);
+            if (existingRefund) return;
 
             const transaction = await RewardTransaction.findOne({
                 orderId: order._id,
@@ -679,11 +651,8 @@ export const reverseRedemption = async (orderId) => {
                     await profile.save({ session });
                 }
             }
-        });
-    } finally {
-        await session.endSession();
-    }
-};
+    })
+);
 
 // --- 7. EXPIRY CRON LOGIC ---
 export const processExpiredRewards = async () => {

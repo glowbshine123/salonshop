@@ -50,7 +50,8 @@ const orderSchema = new mongoose.Schema({
     timeline: [{
         status: String,
         timestamp: { type: Date, default: Date.now },
-        note: String
+        note: String,
+        actorId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
     }],
 
     agentCommission: {
@@ -82,7 +83,10 @@ const orderSchema = new mongoose.Schema({
         failedAt: { type: Date },
         failureReason: { type: String },
         refundedAmount: { type: Number, default: 0 },
-        refundFailureReason: { type: String }
+        refundIds: { type: [String], default: [] },
+        refundFailureReason: { type: String },
+        codCollectionConfirmedAt: { type: Date },
+        codCollectionConfirmedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
     }
 
 }, { timestamps: true });

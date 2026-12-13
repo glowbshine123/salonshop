@@ -1,18 +1,8 @@
 export const successfulRewardPaymentFilter = {
-    $or: [
-        { paymentStatus: 'PAID' },
-        {
-            $and: [
-                { paymentMethod: { $in: ['COD', 'POSTPAID'] } },
-                { paymentStatus: { $nin: ['FAILED', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CANCELLED'] } }
-            ]
-        }
-    ]
+    paymentStatus: 'PAID'
 };
 
-export const shouldLockOrderRewards = ({ paymentMethod }) => (
-    String(paymentMethod || '').toUpperCase() !== 'COD'
-);
+export const shouldLockOrderRewards = () => true;
 
 export const isPrepaidRewardProgressOrder = ({ status, paymentStatus, paymentMethod }) => (
     ['DELIVERED', 'COMPLETED'].includes(status) &&
@@ -40,9 +30,19 @@ export const resolveRewardPercentage = (productPercentage, defaultPercentage) =>
 
 export const isSuccessfulRewardOrder = ({ status, paymentStatus, paymentMethod }) => {
     if (!['DELIVERED', 'COMPLETED'].includes(status)) return false;
-    if (['FAILED', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CANCELLED'].includes(paymentStatus)) return false;
-    if (paymentStatus === 'PAID') return true;
-    return ['COD', 'POSTPAID'].includes(String(paymentMethod || '').toUpperCase());
+    if (paymentStatus !== 'PAID') return false;
+    return !['FAILED', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CANCELLED'].includes(paymentStatus);
+};
+
+export const getRewardReversalPlan = ({ earnedPoints, remainingPoints, expiredPoints = 0 }) => {
+    const earned = Math.max(0, Number(earnedPoints) || 0);
+    const remaining = Math.min(earned, Math.max(0, Number(remainingPoints) || 0));
+    const expired = Math.min(earned - remaining, Math.max(0, Number(expiredPoints) || 0));
+
+    return {
+        pointsRemovedFromBalance: remaining,
+        pointsAlreadySpent: Math.max(0, earned - remaining - expired)
+    };
 };
 
 export const summarizeRewardWallet = ({ availableBalance, transactionTotals, lifetimeEarned }) => {

@@ -16,6 +16,7 @@ import {
     roundCurrency,
     summarizePendingCommissionEntries,
     summarizeCommissionMonth,
+    getSettlementEligibleTransactionFilter,
     buildUnsettledCommissionSummary
 } from '../utils/settlement.util.js';
 
@@ -60,9 +61,9 @@ export const processMonthlySettlement = async (manualMonth = null) => {
                 results.failed++;
                 continue;
             }
-            const pendingTransactions = monthTransactions.filter(
-                (transaction) => transaction.status === 'PENDING'
-            );
+            const pendingTransactions = await CommissionTransaction.find(
+                getSettlementEligibleTransactionFilter(agent._id, targetMonth)
+            ).select('agentId orderId amount status transactionType createdAt');
 
             if (pendingTransactions.length === 0) {
                 results.skipped++;
@@ -293,8 +294,15 @@ export const getUnsettledCommissionSummary = async (agentId, month = getPrevious
     if (!agent) throw new Error('Agent not found.');
 
     const commissionTransactions = await CommissionTransaction.find({
-        agentId: new mongoose.Types.ObjectId(agentId),
-        month
+        $or: [
+            { agentId: new mongoose.Types.ObjectId(agentId), month },
+            {
+                agentId: new mongoose.Types.ObjectId(agentId),
+                month: { $lte: month },
+                transactionType: 'REVERSAL',
+                status: 'PENDING'
+            }
+        ]
     }).select('orderId amount status transactionType createdAt').lean();
     const ledger = summarizeCommissionMonth(commissionTransactions);
     const settlement = await Settlement.findOne({ agentId, month }).select(
@@ -349,8 +357,15 @@ export const createManualSettlement = async (data, adminId) => {
                 }
 
                 const monthTransactions = await CommissionTransaction.find({
-                    agentId,
-                    month
+                    $or: [
+                        { agentId, month },
+                        {
+                            agentId,
+                            month: { $lte: month },
+                            transactionType: 'REVERSAL',
+                            status: 'PENDING'
+                        }
+                    ]
                 }).select('agentId orderId amount status transactionType createdAt').session(session);
                 const monthLedger = summarizeCommissionMonth(monthTransactions);
                 if (monthLedger.duplicateCommissionEntries > 0) {
@@ -538,11 +553,9 @@ async function applySettlementAccounting(agentId, action, month, session, commis
             throw new Error('Duplicate commission entries were found and require reconciliation.');
         }
 
-        const pendingTransactions = await CommissionTransaction.find({
-            agentId,
-            month,
-            status: commissionStatus
-        }).select('amount').session(session);
+        const settlementFilter = getSettlementEligibleTransactionFilter(agentId, month, commissionStatus);
+        const pendingTransactions = await CommissionTransaction.find(settlementFilter)
+            .select('amount').session(session);
         const pendingAmount = roundCurrency(
             pendingTransactions.reduce((sum, transaction) => sum + transaction.amount, 0)
         );
@@ -555,28 +568,29 @@ async function applySettlementAccounting(agentId, action, month, session, commis
         }
         await CommissionTransaction.updateMany(
             {
-                agentId,
-                month,
-                transactionType: { $ne: 'REVERSAL' },
-                status: commissionStatus,
-                pointsReversed: { $gt: 0 }
+                $and: [
+                    settlementFilter,
+                    { transactionType: { $ne: 'REVERSAL' }, pointsReversed: { $gt: 0 } }
+                ]
             },
             { $set: { status: 'CANCELLED' } },
             { session }
         );
         await CommissionTransaction.updateMany(
             {
-                agentId,
-                month,
-                transactionType: { $ne: 'REVERSAL' },
-                status: commissionStatus,
-                $or: [{ pointsReversed: 0 }, { pointsReversed: { $exists: false } }]
+                $and: [
+                    settlementFilter,
+                    {
+                        transactionType: { $ne: 'REVERSAL' },
+                        $or: [{ pointsReversed: 0 }, { pointsReversed: { $exists: false } }]
+                    }
+                ]
             },
             { $set: { status: 'SETTLED' } },
             { session }
         );
         await CommissionTransaction.updateMany(
-            { agentId, month, transactionType: 'REVERSAL', status: commissionStatus },
+            { $and: [settlementFilter, { transactionType: 'REVERSAL' }] },
             { $set: { status: 'SETTLED' } },
             { session }
         );
@@ -588,18 +602,14 @@ async function applySettlementAccounting(agentId, action, month, session, commis
         );
     } else if (action === 'released') {
         const cancelledProcessingCredits = await CommissionTransaction.find({
-            agentId,
-            month,
+            ...getSettlementEligibleTransactionFilter(agentId, month, 'PROCESSING'),
             transactionType: { $ne: 'REVERSAL' },
-            status: 'PROCESSING',
             pointsReversed: { $gt: 0 }
         }).select('orderId').session(session);
         await CommissionTransaction.updateMany(
             {
-                agentId,
-                month,
+                ...getSettlementEligibleTransactionFilter(agentId, month, 'PROCESSING'),
                 transactionType: { $ne: 'REVERSAL' },
-                status: 'PROCESSING',
                 pointsReversed: { $gt: 0 }
             },
             { $set: { status: 'CANCELLED' } },
@@ -607,11 +617,23 @@ async function applySettlementAccounting(agentId, action, month, session, commis
         );
         await CommissionTransaction.updateMany(
             {
-                agentId,
-                month,
-                transactionType: { $ne: 'REVERSAL' },
-                status: 'PROCESSING',
-                $or: [{ pointsReversed: 0 }, { pointsReversed: { $exists: false } }]
+                $and: [
+                    getSettlementEligibleTransactionFilter(agentId, month, 'PROCESSING'),
+                    {
+                        transactionType: { $ne: 'REVERSAL' },
+                        $or: [{ pointsReversed: 0 }, { pointsReversed: { $exists: false } }]
+                    }
+                ]
+            },
+            { $set: { status: 'PENDING' } },
+            { session }
+        );
+        await CommissionTransaction.updateMany(
+            {
+                $and: [
+                    getSettlementEligibleTransactionFilter(agentId, month, 'PROCESSING'),
+                    { transactionType: 'REVERSAL' }
+                ]
             },
             { $set: { status: 'PENDING' } },
             { session }
@@ -640,7 +662,10 @@ async function applySettlementAccounting(agentId, action, month, session, commis
             .select('amount pointsCredited pointsReversed month status transactionType');
         commissionTransactionsQuery.session(session);
         const commissionTransactions = await commissionTransactionsQuery;
-        const { summarizeCommissionLedger } = await import('./commission.service.js');
+        const {
+            summarizeCommissionLedger,
+            summarizeCurrentMonthPendingCommissions
+        } = await import('./commission.service.js');
         const commissionSummary = summarizeCommissionLedger({
             agentId,
             transactions: commissionTransactions,
@@ -654,13 +679,13 @@ async function applySettlementAccounting(agentId, action, month, session, commis
 
         const now = new Date();
         const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-        const currentMonthPendingQuery = CommissionTransaction.aggregate([
-            { $match: { agentId, month: currentMonth, status: 'PENDING' } },
-            { $group: { _id: null, amount: { $sum: '$amount' } } }
-        ]);
-        currentMonthPendingQuery.session(session);
-        const currentMonthPending = await currentMonthPendingQuery;
-        agentProfile.currentMonthEarnings = currentMonthPending[0]?.amount || 0;
+        const currentMonthTransactions = await CommissionTransaction.find({
+            agentId,
+            month: currentMonth,
+            status: 'PENDING'
+        }).select('agentId orderId amount status transactionType').session(session);
+        const currentMonthEarnings = summarizeCurrentMonthPendingCommissions(currentMonthTransactions);
+        agentProfile.currentMonthEarnings = currentMonthEarnings.get(agentId.toString()) || 0;
         await agentProfile.save({ session });
     }
 }

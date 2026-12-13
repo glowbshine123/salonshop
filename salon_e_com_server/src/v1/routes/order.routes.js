@@ -25,6 +25,8 @@ router.patch('/mark-as-viewed', protect, authorize('ADMIN'), orderController.mar
 router.patch('/:id/status', protect, authorize('ADMIN'), orderController.updateStatus);
 // Alias for PUT as requested
 router.put('/:id/status', protect, authorize('ADMIN'), orderController.updateStatus);
+router.post('/:id/reopen', protect, authorize('ADMIN'), orderController.reopenOrder);
+router.post('/:id/cod-collection', protect, authorize('ADMIN'), orderController.confirmCodCollection);
 // Admin assign agent to order
 router.patch('/:id/assign-agent', protect, authorize('ADMIN'), orderController.assignAgent);
 

@@ -68,7 +68,7 @@ export const getAllOrders = async (req, res) => {
 export const updateStatus = async (req, res) => {
     try {
         const { status } = req.body;
-        const order = await orderService.updateOrderStatus(req.params.id, status);
+        const order = await orderService.updateOrderStatus(req.params.id, status, req.user.id);
 
         // Trigger Notification
         // await notificationService.createNotification({
@@ -81,6 +81,24 @@ export const updateStatus = async (req, res) => {
         //     metadata: { orderId: order._id }
         // });
 
+        res.json(order);
+    } catch (error) {
+        res.status(400).json({ message: error.message });
+    }
+};
+
+export const reopenOrder = async (req, res) => {
+    try {
+        const order = await orderService.reopenCancelledOrder(req.params.id, req.user.id);
+        res.json(order);
+    } catch (error) {
+        res.status(400).json({ message: error.message });
+    }
+};
+
+export const confirmCodCollection = async (req, res) => {
+    try {
+        const order = await orderService.confirmCodCollection(req.params.id, req.user.id);
         res.json(order);
     } catch (error) {
         res.status(400).json({ message: error.message });

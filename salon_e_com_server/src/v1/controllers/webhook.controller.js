@@ -86,7 +86,11 @@ const handlePaymentEvent = async (event, payment) => {
 
     if (event === 'payment.captured') {
         const updatedOrder = await Order.findOneAndUpdate(
-            { _id: order._id, paymentStatus: { $nin: ['REFUNDED', 'CANCELLED'] } },
+            {
+                _id: order._id,
+                paymentStatus: { $nin: ['REFUNDED', 'CANCELLED'] },
+                status: { $nin: ['CANCELLED', 'REFUNDED'] }
+            },
             {
                 $set: {
                     ...paymentDetails,
@@ -146,7 +150,11 @@ const handleOrderPaidEvent = async (paidOrder) => {
         return;
     }
     const updatedOrder = await Order.findOneAndUpdate(
-        { _id: order._id, paymentStatus: { $nin: ['REFUNDED', 'CANCELLED'] } },
+        {
+            _id: order._id,
+            paymentStatus: { $nin: ['REFUNDED', 'CANCELLED'] },
+            status: { $nin: ['CANCELLED', 'REFUNDED'] }
+        },
         { $set: { paymentStatus: 'PAID', 'paymentDetails.razorpay_order_id': paidOrder.id } },
         { new: true }
     );
@@ -175,8 +183,9 @@ const handleRefundEvent = async (event, refund) => {
         return;
     }
 
-    if (!Number.isSafeInteger(refund.amount) || refund.amount <= 0) {
-        throw new Error('Refund entity has an invalid amount');
+    if (typeof refund.id !== 'string' || !refund.id ||
+        !Number.isSafeInteger(refund.amount) || refund.amount <= 0) {
+        throw new Error('Refund entity has an invalid identifier or amount');
     }
     if (!['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED'].includes(order.paymentStatus)) {
         console.warn(`[RAZORPAY] Refund ignored for unpaid order ${order.orderNumber}`);
@@ -184,12 +193,21 @@ const handleRefundEvent = async (event, refund) => {
     }
 
     const updatedOrder = await Order.findOneAndUpdate(
-        { _id: order._id },
-        { $inc: { 'paymentDetails.refundedAmount': refund.amount } },
+        {
+            _id: order._id,
+            paymentStatus: { $in: ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED'] },
+            'paymentDetails.refundIds': { $ne: refund.id }
+        },
+        {
+            $inc: { 'paymentDetails.refundedAmount': refund.amount },
+            $addToSet: { 'paymentDetails.refundIds': refund.id }
+        },
         { new: true }
     );
     if (!updatedOrder) {
-        throw new Error(`Order disappeared while applying refund ${refund.id || ''}`);
+        const latestOrder = await Order.findById(order._id);
+        if (latestOrder?.paymentDetails?.refundIds?.includes(refund.id)) return;
+        throw new Error(`Order disappeared while applying refund ${refund.id}`);
     }
 
     const nextStatus = getRefundedPaymentStatus(
@@ -202,11 +220,19 @@ const handleRefundEvent = async (event, refund) => {
             { $set: { paymentStatus: 'REFUNDED' } }
         );
         const orderService = await import('../services/order.service.js');
-        await orderService.reverseOrderFinancialBenefits(updatedOrder);
+        await orderService.markOrderRefunded(updatedOrder._id);
     } else {
         const partialOrder = await Order.findOneAndUpdate(
-            { _id: updatedOrder._id, paymentStatus: 'PAID' },
-            { $set: { paymentStatus: 'PARTIALLY_REFUNDED' } },
+            { _id: updatedOrder._id, paymentStatus: { $in: ['PAID', 'PARTIALLY_REFUNDED'] } },
+            {
+                $set: { paymentStatus: 'PARTIALLY_REFUNDED' },
+                $push: {
+                    timeline: {
+                        status: 'PAYMENT_PARTIALLY_REFUNDED',
+                        note: 'Partial refund confirmed by payment provider.'
+                    }
+                }
+            },
             { new: true }
         );
         if (partialOrder) {

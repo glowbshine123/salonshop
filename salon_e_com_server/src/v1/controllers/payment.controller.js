@@ -147,6 +147,9 @@ export const verifyPayment = async (req, res) => {
         if (order.customerId.toString() !== req.user.id) {
             return res.status(403).json({ message: 'Not authorized to verify this payment', status: 'failure' });
         }
+        if (order.status !== 'PAYMENT_PENDING' || order.paymentStatus === 'PAID') {
+            return res.status(409).json({ message: 'This order is no longer awaiting payment', status: 'failure' });
+        }
         if (order.paymentDetails?.paymentGatewayOrderId !== razorpay_order_id) {
             return res.status(400).json({ message: 'Payment order does not match this order', status: 'failure' });
         }

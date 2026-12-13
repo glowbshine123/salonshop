@@ -13,6 +13,11 @@ test('reward progress counts only successful delivered orders', () => {
         status: 'DELIVERED',
         paymentStatus: 'UNPAID',
         paymentMethod: 'COD'
+    }), false);
+    assert.equal(isSuccessfulRewardOrder({
+        status: 'DELIVERED',
+        paymentStatus: 'PAID',
+        paymentMethod: 'COD'
     }), true);
     assert.equal(isSuccessfulRewardOrder({
         status: 'DELIVERED',

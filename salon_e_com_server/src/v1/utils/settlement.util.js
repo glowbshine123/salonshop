@@ -164,6 +164,15 @@ export const summarizeCommissionMonth = (transactions = []) => {
     return summary;
 };
 
+export const getSettlementEligibleTransactionFilter = (agentId, month, status = 'PENDING') => ({
+    agentId,
+    status,
+    $or: [
+        { month, transactionType: { $ne: 'REVERSAL' } },
+        { month: { $lte: month }, transactionType: 'REVERSAL' }
+    ]
+});
+
 export const summarizePendingCommissionEntries = (entries = []) => {
     const summary = summarizeCommissionMonth(entries);
     return {

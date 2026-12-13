@@ -8,17 +8,17 @@ import {
     isClosedSettlementMonth,
     roundCurrency,
     deduplicateCommissionEntries,
-    summarizePendingCommissionEntries
+    summarizePendingCommissionEntries,
+    getSettlementEligibleTransactionFilter
 } from '../utils/settlement.util.js';
+import { withTransaction } from '../utils/transaction.util.js';
 
 const refreshUnclaimedSettlement = async (agentId, month, session) => {
     const settlement = await Settlement.findOne({ agentId, month }).session(session);
     if (!settlement || ['processing', 'paid'].includes(settlement.status)) return;
 
     const pendingTransactions = await CommissionTransaction.find({
-        agentId,
-        month,
-        status: 'PENDING'
+        ...getSettlementEligibleTransactionFilter(agentId, month)
     }).select('amount orderId transactionType').session(session);
     const { amount, totalCommissions, totalOrders } =
         summarizePendingCommissionEntries(pendingTransactions);
@@ -42,7 +42,7 @@ const refreshUnclaimedSettlement = async (agentId, month, session) => {
     await settlement.save({ session });
 };
 
-export const calculateCommission = async (order) => {
+export const calculateCommission = async (order, existingSession = null) => {
     if (!order.agentId || !isSuccessfulRewardOrder(order)) {
         return null;
     }
@@ -59,10 +59,8 @@ export const calculateCommission = async (order) => {
     const now = new Date();
     const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     const AgentProfile = (await import('../models/AgentProfile.js')).default;
-    const session = await mongoose.startSession();
     let transaction;
-    try {
-        await session.withTransaction(async () => {
+    await withTransaction(existingSession, async (session) => {
             const existingTransaction = await CommissionTransaction.findOne({
                 orderId: order._id,
                 transactionType: { $ne: 'REVERSAL' }
@@ -82,7 +80,7 @@ export const calculateCommission = async (order) => {
                     _id: order._id,
                     commissionCalculated: { $ne: true },
                     status: { $in: ['DELIVERED', 'COMPLETED'] },
-                    paymentStatus: { $nin: ['FAILED', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CANCELLED'] }
+                    paymentStatus: 'PAID'
                 },
                 { $set: { commissionCalculated: true } },
                 { new: true, session }
@@ -116,10 +114,7 @@ export const calculateCommission = async (order) => {
                 { upsert: true, new: true, setDefaultsOnInsert: true, session }
             );
             await refreshUnclaimedSettlement(agent._id, month, session);
-        });
-    } finally {
-        await session.endSession();
-    }
+    });
 
     return transaction;
 };
@@ -130,7 +125,15 @@ export const syncAgentStats = async (agentId) => {
     if (!agentProfile) return null;
 
     const summary = await getCommissionBalanceSummary(agentId);
-    agentProfile.currentMonthEarnings = summary.pending;
+    const now = new Date();
+    const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const currentMonthTransactions = await CommissionTransaction.find({
+        agentId,
+        month: currentMonth,
+        status: 'PENDING'
+    }).select('agentId orderId amount status transactionType').lean();
+    const currentMonthEarnings = summarizeCurrentMonthPendingCommissions(currentMonthTransactions);
+    agentProfile.currentMonthEarnings = currentMonthEarnings.get(agentId.toString()) || 0;
     agentProfile.totalEarnings = summary.lifetimeCommission;
     agentProfile.points = summary.lifetimePoints;
     agentProfile.totalSettled = summary.lifetimeSettled;
@@ -139,14 +142,12 @@ export const syncAgentStats = async (agentId) => {
     return agentProfile;
 };
 
-export const deductCommission = async (order) => {
+export const deductCommission = async (order, existingSession = null) => {
     if (!order?.agentId) return;
 
-    const session = await mongoose.startSession();
     let deductionAmount = null;
     let agentToSync = null;
-    try {
-        await session.withTransaction(async () => {
+    await withTransaction(existingSession, async (session) => {
             const transaction = await CommissionTransaction.findOne({
                 orderId: order._id,
                 transactionType: { $ne: 'REVERSAL' },
@@ -182,7 +183,7 @@ export const deductCommission = async (order) => {
                     { $set: { pointsReversed: transaction.pointsCredited || Math.round(transaction.amount) } },
                     { session }
                 );
-            } else {
+            } else if (transaction.status === 'PENDING') {
                 const updated = await CommissionTransaction.findOneAndUpdate(
                     { _id: transaction._id, status: transaction.status },
                     {
@@ -205,12 +206,9 @@ export const deductCommission = async (order) => {
                     session
                 );
             }
-        });
-    } finally {
-        await session.endSession();
-    }
+    });
 
-    if (deductionAmount !== null) await syncAgentStats(agentToSync);
+    if (deductionAmount !== null && !existingSession) await syncAgentStats(agentToSync);
     return deductionAmount;
 };
 
@@ -229,7 +227,7 @@ export const summarizeCurrentMonthPendingCommissions = (transactions = []) => {
     const { transactions: uniqueTransactions } = deduplicateCommissionEntries(transactions);
 
     for (const transaction of uniqueTransactions) {
-        if (transaction.status !== 'PENDING' || transaction.transactionType === 'REVERSAL') continue;
+        if (transaction.status !== 'PENDING') continue;
         const agentId = transaction.agentId?.toString();
         if (!agentId) continue;
 
@@ -259,6 +257,7 @@ export const summarizeCommissionLedger = ({ agentId, transactions, settlements, 
         availableByMonth: []
     };
     const byMonth = new Map();
+    const settledMonths = new Set(settlements.map((settlement) => settlement.month).filter(Boolean));
     const activeReversalOrderIds = new Set(uniqueTransactions
         .filter((transaction) => transaction.transactionType === 'REVERSAL' && transaction.status !== 'CANCELLED')
         .map((transaction) => transaction.orderId?.toString()));
@@ -268,7 +267,10 @@ export const summarizeCommissionLedger = ({ agentId, transactions, settlements, 
             ? -(transaction.pointsReversed || Math.round(Math.abs(transaction.amount)))
             : transaction.pointsCredited || Math.round(transaction.amount);
         if (transaction.status === 'PENDING') {
-            if (isClosedSettlementMonth(transaction.month, asOf)) {
+            if (settledMonths.has(transaction.month)) {
+                summary.settled += transaction.amount;
+                summary.settledPoints += points;
+            } else if (isClosedSettlementMonth(transaction.month, asOf)) {
                 summary.available += transaction.amount;
                 summary.availablePoints += points;
                 const monthSummary = byMonth.get(transaction.month) || { month: transaction.month, amount: 0, points: 0 };

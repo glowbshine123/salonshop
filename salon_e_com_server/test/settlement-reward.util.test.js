@@ -13,6 +13,7 @@ import {
     roundCurrency,
     summarizeCommissionMonth,
     summarizePendingCommissionEntries,
+    getSettlementEligibleTransactionFilter,
     buildUnsettledCommissionSummary
 } from '../src/v1/utils/settlement.util.js';
 import { summarizeRewardWallet } from '../src/v1/utils/reward.util.js';
@@ -93,6 +94,18 @@ test('commission settlement metrics count credits and orders without counting re
         totalCommissions: 2,
         totalOrders: 2,
         duplicateCommissionEntries: 0
+    });
+});
+
+test('settlements carry pending reversal adjustments forward without re-settling old credits', () => {
+    const filter = getSettlementEligibleTransactionFilter('agent-1', '2026-12');
+    assert.deepEqual(filter, {
+        agentId: 'agent-1',
+        status: 'PENDING',
+        $or: [
+            { month: '2026-12', transactionType: { $ne: 'REVERSAL' } },
+            { month: { $lte: '2026-12' }, transactionType: 'REVERSAL' }
+        ]
     });
 });
 
